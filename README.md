@@ -6,11 +6,13 @@ carries a lantern home through a blizzard. *(Working title.)*
 - The story, and where the series goes: [docs/STORY.md](docs/STORY.md)
 - All 22 chapters and how difficulty rises: [docs/CHAPTERS.md](docs/CHAPTERS.md)
 - Overview and originality checklist: [docs/GAME_DESIGN.md](docs/GAME_DESIGN.md)
-- Playable now: prologue, Chapter 1 "The Pines", Chapter 2 "The Meadow".
+- Playable now: the prologue and all of Act I — The Pines, The Meadow, The Lake, The Ravine.
 
 ![Sheltering from a gust](docs/screens/gust.png)
 ![Deer as a moving shelter](docs/screens/meadow.png)
 ![A shadow-memory](docs/screens/memory2.png)
+![The lake](docs/screens/lake.png)
+![The covered bridge](docs/screens/bridge.png)
 
 ## Play in a browser
 
@@ -44,7 +46,7 @@ Lock the app to landscape in the native project settings.
 |---|---|
 | `src/level.ts` | Chapter layouts, written with a small left-to-right builder |
 | `tools/solve.ts` | Headless play-tester and the solution to each chapter |
-| `src/game.ts` | Rules: movement, wind, flame, bark, deer, drifts, checkpoints, lamp sequence |
+| `src/game.ts` | Rules: movement, wind, flame, bark, deer, drifts, ice, slides, snow bridges, the chase, checkpoints, lamp sequence |
 | `src/render.ts` | All drawing (art is drawn in code; no image files) |
 | `src/audio.ts` | Synthesised sound |
 | `src/input.ts` | Touch and keyboard |

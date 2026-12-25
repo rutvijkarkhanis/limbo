@@ -44,14 +44,16 @@ export class Renderer {
     ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
 
     // --- camera
-    let tx = d.x - W * 0.38, ty = g.ground(d.x) - 250;
+    let tx = d.x - W * 0.38, ty = Math.min(g.ground(d.x), d.y + 40) - 250;
     if (g.mode === 'ending' || g.mode === 'card') { tx = g.lv.lampX - W * 0.6; ty = g.ground(g.lv.lampX) - 262; }
     if (g.lv.prologue && (g.mode === 'title' || g.mode === 'wake')) { tx = g.lv.startX - W * 0.45; }
     const k = g.time < 0.1 ? 1 : Math.min(1, dt * 2.5);
     this.camX += (tx - this.camX) * k; this.camY += (ty - this.camY) * k;
-    const cx = this.camX, cy = this.camY;
+    const rumble = g.chase.active ? (g.chase.t < 1.4 ? 2.5 : 1.2) : 0;
+    const cx = this.camX + Math.sin(g.time * 47) * rumble, cy = this.camY + Math.sin(g.time * 61) * rumble;
 
     this.sky(W);
+    if (g.chapter > 0) { ctx.fillStyle = `rgba(8,10,30,${Math.min(0.45, g.chapter * 0.09)})`; ctx.fillRect(0, 0, W, H); }   // the night deepens
     this.backdrop(cx, W);
 
     ctx.save(); ctx.translate(-cx, -cy);
@@ -60,11 +62,13 @@ export class Renderer {
     this.scenery(g, cx, W);
     this.memory(g);
     this.snowGround(g, cx, W);
+    this.iceAndVoids(g, cx, W);
     this.lampPost(g, true);
     this.deer(g);
     this.lanternSprite(g);
     this.dogSprite(g);
     this.driftSnow(g);
+    this.slides(g, cy);
     this.puffsAndBark(g);
     ctx.restore();
 
@@ -140,10 +144,11 @@ export class Renderer {
     for (let i = first; i < first + W / sp + 3; i++) {
       if (rand(i + 7) < (open ? 0.8 : 0.3)) continue;
       const x = i * sp + rand(i) * 70;
-      if (Math.abs(x - g.lv.lampX) < 190 || x < 300 || g.lv.water.some(w => x > w.a - 30 && x < w.b + 30)) continue;
+      if (Math.abs(x - g.lv.lampX) < 190 || x < 300 || g.lv.water.some(w => x > w.a - 30 && x < w.b + 30) || g.lv.ice.some(z => x > z.a - 40 && x < z.b + 40) || g.lv.chutes.some(c => Math.abs(c.x - x) < 70) || (g.lv.chase && x > g.lv.chase.a - 120)) continue;
       this.pine(x, L.baseGround(g.lv, x) + 6, 110 + rand(i + 3) * 70);
     }
     for (const b of g.boughs) {
+      if (b.cornice) { this.cornice(b, g); continue; }
       const load = b.dumped ? 0 : b.dumpIn >= 0 ? 1 + Math.sin(g.time * 60) * 0.05 : 1;
       this.pine(b.x + 6, b.by + 6, 190, load);
     }
@@ -167,6 +172,11 @@ export class Renderer {
         ctx.fillStyle = C.snowEdge;
         ctx.beginPath(); ctx.moveTo(x - w.h * 0.74, y - w.h * 0.76); ctx.lineTo(x - w.h * 0.1, y - w.h - 3); ctx.lineTo(x + w.h * 0.47, y - w.h * 0.6);
         ctx.quadraticCurveTo(x - w.h * 0.1, y - w.h * 0.82, x - w.h * 0.74, y - w.h * 0.76); ctx.fill();
+      } else if (w.kind === 'screen') {      // a fisherman's wind screen: boards on two legs, leaning into the weather
+        ctx.strokeStyle = C.trunk; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x - 4, y - 2); ctx.lineTo(x + 2, y - w.h); ctx.moveTo(x - 16, y - 2); ctx.lineTo(x - 3, y - w.h * 0.55); ctx.stroke();
+        ctx.fillStyle = '#6b4c3a'; ctx.beginPath(); ctx.moveTo(x - 1, y - 4); ctx.lineTo(x + 5, y - w.h - 2); ctx.lineTo(x + 9, y - w.h - 2); ctx.lineTo(x + 3, y - 4); ctx.fill();
+        ctx.fillStyle = C.snowEdge; ctx.beginPath(); ctx.ellipse(x + 7, y - w.h - 2, 4, 1.6, 0, 0, TAU); ctx.fill();
       } else if (w.kind === 'stump') {
         ctx.fillStyle = C.trunk; ctx.fillRect(x - 13, y - w.h, 26, w.h);
         ctx.fillStyle = '#5a4640'; ctx.fillRect(x - 13, y - w.h, 7, w.h);
@@ -185,6 +195,108 @@ export class Renderer {
       ctx.fillStyle = 'rgba(190,215,245,0.5)';
       const sh = Math.sin(g.time * 1.5) * 3;
       ctx.fillRect(w.a + 6 + sh, w.y - 1, 10, 1.2); ctx.fillRect(w.a + 22 - sh, w.y + 3, 12, 1.2);
+    }
+  }
+
+  /** A spire of rock on the ledge, with a shelf of snow hanging off it over the path. */
+  private cornice(b: { x: number; by: number; dumped: boolean; dumpIn: number }, g: Game) {
+    const ctx = this.ctx, x = b.x + 34, top = b.by - 46 - 96;
+    ctx.fillStyle = C.rockDark;
+    ctx.beginPath(); ctx.moveTo(x - 12, b.by - 40); ctx.lineTo(x - 20, top + 22); ctx.lineTo(x - 6, top); ctx.lineTo(x + 16, top + 10); ctx.lineTo(x + 30, b.by - 40); ctx.fill();
+    ctx.fillStyle = C.rock;
+    ctx.beginPath(); ctx.moveTo(x - 12, b.by - 40); ctx.lineTo(x - 20, top + 22); ctx.lineTo(x - 6, top); ctx.lineTo(x - 2, b.by - 40); ctx.fill();
+    ctx.fillStyle = C.snowEdge;
+    ctx.beginPath(); ctx.ellipse(x + 4, top + 3, 15, 5, 0.2, 0, TAU); ctx.fill();
+    if (b.dumped) return;
+    const j = b.dumpIn >= 0 ? Math.sin(g.time * 70) * 1.5 : 0;
+    ctx.beginPath(); ctx.moveTo(x - 4, top + 2); ctx.quadraticCurveTo(x - 40, top - 16 + j, x - 66, top + 8 + j);
+    ctx.quadraticCurveTo(x - 72, top + 26 + j, x - 52, top + 28 + j); ctx.quadraticCurveTo(x - 30, top + 22, x - 18, top + 24); ctx.fill();
+    ctx.fillStyle = 'rgba(150,170,205,0.55)';
+    ctx.beginPath(); ctx.moveTo(x - 66, top + 12 + j); ctx.quadraticCurveTo(x - 70, top + 27 + j, x - 52, top + 28 + j); ctx.quadraticCurveTo(x - 32, top + 23, x - 18, top + 24); ctx.quadraticCurveTo(x - 40, top + 18, x - 66, top + 12 + j); ctx.fill();
+  }
+
+  /** Ice, open water, the dark under snow bridges and the covered bridge. Drawn over the snow. */
+  private iceAndVoids(g: Game, cx: number, W: number) {
+    const ctx = this.ctx;
+    for (const c of g.cells) {
+      if (c.x < cx - 20 || c.x > cx + W + 20) continue;
+      const y = g.ground(c.x + 8);
+      ctx.fillStyle = C.water; ctx.fillRect(c.x, y + (c.broken ? -1 : 7), 16.5, c.broken ? 22 : 14);
+      if (c.broken) { ctx.fillStyle = 'rgba(190,215,245,0.45)'; ctx.fillRect(c.x + 3 + Math.sin(g.time * 2 + c.x) * 2, y + 3, 8, 1); continue; }
+      if (c.type === 'board') {
+        ctx.fillStyle = '#7a5a44'; ctx.fillRect(c.x, y - 2, 16.5, 5);
+        ctx.fillStyle = '#5a4032'; ctx.fillRect(c.x + 7.5, y - 2, 1, 5); ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.fillRect(c.x, y - 3, 16.5, 1.2);
+        continue;
+      }
+      ctx.fillStyle = c.type === 'thin' ? '#6f97c4' : c.type === 'rotten' ? '#8793ad' : '#dfe8f5';
+      ctx.fillRect(c.x, y - 1, 16.5, 8);
+      ctx.fillStyle = c.type === 'snow' ? 'rgba(255,255,255,0.9)' : 'rgba(215,235,255,0.75)'; ctx.fillRect(c.x, y - 1, 16.5, 1.3);
+      if (c.type === 'thin') { ctx.fillStyle = 'rgba(230,243,255,0.35)'; ctx.fillRect(c.x + 3 + rand(c.x) * 6, y + 2, 5, 1); }
+      if (c.type === 'rotten') { ctx.fillStyle = 'rgba(40,58,96,0.55)'; for (let k = 0; k < 3; k++) ctx.fillRect(c.x + rand(c.x + k) * 13, y + 1 + rand(c.x + k + 9) * 5, 2.5, 1.5); }
+      if (c.s < 0.85) {                                   // cracks spread as it weakens
+        ctx.strokeStyle = `rgba(20,36,70,${0.35 + (1 - c.s) * 0.6})`; ctx.lineWidth = 0.9; ctx.beginPath();
+        const n = 1 + Math.floor((1 - c.s) * 4);
+        for (let k = 0; k < n; k++) { const sx = c.x + rand(c.x + k * 7) * 16; ctx.moveTo(sx, y); ctx.lineTo(sx + (rand(c.x + k) - 0.5) * 8, y + 3.5); ctx.lineTo(sx + (rand(c.x + k + 3) - 0.5) * 10, y + 7); }
+        ctx.stroke();
+      }
+    }
+    const voidFill = (a: number, b: number, top: number) => {
+      const gr = ctx.createLinearGradient(0, top, 0, top + 140);
+      gr.addColorStop(0, '#1b2444'); gr.addColorStop(1, '#0a0e22');
+      ctx.fillStyle = gr; ctx.fillRect(a, top, b - a, 600);
+    };
+    for (const b of g.bridges) {
+      voidFill(b.a + 3, b.b - 3, b.y + (b.intact ? 11 : -2));
+      if (b.intact) {                                     // the underside of the span, sagging a little
+        ctx.fillStyle = C.snowDeep; ctx.beginPath(); ctx.moveTo(b.a + 3, b.y + 11); ctx.quadraticCurveTo((b.a + b.b) / 2, b.y + 4, b.b - 3, b.y + 11); ctx.lineTo(b.b - 3, b.y + 12); ctx.lineTo(b.a + 3, b.y + 12); ctx.fill();
+      }
+    }
+    const ch = g.lv.chase;
+    if (ch) {
+      const y = L.baseGround(g.lv, ch.a - 5), a = ch.a - 20, b = ch.b + 20;
+      voidFill(a, b, y + 7);
+      for (const w of g.lv.water) if (w.a > a && w.b < b) voidFill(w.a - 1, w.b + 1, y - 3);
+      ctx.fillStyle = '#6b4c3a';                          // deck
+      let x0 = a; const gaps = g.lv.water.filter(w => w.a > a && w.b < b).sort((p, q) => p.a - q.a);
+      for (const w of [...gaps, { a: b, b: b }]) { ctx.fillRect(x0, y - 1, w.a - x0, 8); x0 = w.b; }
+      ctx.fillStyle = '#4a3328'; for (let x = a + 8; x < b; x += 14) if (!gaps.some(w => x > w.a - 2 && x < w.b + 1)) ctx.fillRect(x, y - 1, 1, 8);
+      // the found thing, kept out of the snow by the roof: sled runners and small boots, heading back up the trail
+      ctx.fillStyle = 'rgba(232,240,252,0.8)';
+      ctx.fillRect(g.lv.lampX + 118, y - 1.5, 96, 1.2); ctx.fillRect(g.lv.lampX + 118, y + 3.2, 96, 1.2);
+      for (let k = 0; k < 6; k++) {
+        const px = g.lv.lampX + 205 - k * 15, py = y + (k % 2 ? 0.6 : 2.6);
+        ctx.beginPath(); ctx.ellipse(px, py, 3.2, 1.3, 0, 0, TAU); ctx.fill();          // sole: toe to the left
+        ctx.beginPath(); ctx.ellipse(px + 4.4, py, 1.3, 1, 0, 0, TAU); ctx.fill();      // heel
+      }
+    }
+  }
+
+  /** Chutes that slide on a rhythm; the covered bridge's roof; the slope letting go. */
+  private slides(g: Game, cy: number) {
+    const ctx = this.ctx;
+    for (const c of g.lv.chutes) {
+      const y = g.ground(c.x), st = g.chuteState(c);
+      ctx.fillStyle = 'rgba(120,140,185,0.35)'; ctx.beginPath(); ctx.ellipse(c.x, y + 3, 30, 4, 0, 0, TAU); ctx.fill();   // scoured snow where it lands
+      if (st === 'warn') { ctx.fillStyle = '#fff'; for (let k = 0; k < 7; k++) { const t = (g.time * 1.7 + rand(k + c.x)) % 1; ctx.beginPath(); ctx.arc(c.x + (rand(k) - 0.5) * 34, cy + t * (y - cy), 1.6, 0, TAU); ctx.fill(); } }
+      if (st === 'on') {
+        const gr = ctx.createLinearGradient(c.x - 30, 0, c.x + 30, 0);
+        gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.75, 'rgba(255,255,255,0.95)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gr; ctx.fillRect(c.x - 30, cy - 10, 60, y - cy + 12);
+        ctx.fillStyle = '#fff'; for (let k = 0; k < 9; k++) { ctx.beginPath(); ctx.arc(c.x + (rand(k + Math.floor(g.time * 20)) - 0.5) * 80, y - rand(k + Math.floor(g.time * 20) + 5) * 22, 5 + rand(k) * 7, 0, TAU); ctx.fill(); }
+      }
+    }
+    const ch = g.lv.chase;
+    if (ch) {
+      const y = L.baseGround(g.lv, ch.a - 5), a = ch.a - 20, b = ch.b + 20;
+      ctx.fillStyle = '#3a2a2a'; for (let x = a + 4; x <= b; x += 62) ctx.fillRect(x - 2.5, y - 84, 5, 84);          // posts
+      ctx.fillStyle = 'rgba(58,42,42,0.9)'; ctx.fillRect(a, y - 30, b - a, 3);                                         // rail
+      ctx.fillStyle = '#4a2f2c'; ctx.beginPath(); ctx.moveTo(a - 14, y - 84); ctx.lineTo(a + 6, y - 104); ctx.lineTo(b - 6, y - 104); ctx.lineTo(b + 14, y - 84); ctx.fill();
+      ctx.fillStyle = C.snowEdge; ctx.beginPath(); ctx.moveTo(a + 2, y - 103); ctx.quadraticCurveTo((a + b) / 2, y - 114, b - 2, y - 103); ctx.lineTo(b - 6, y - 104); ctx.lineTo(a + 6, y - 104); ctx.fill();
+      if (g.chase.active) {
+        const f = g.chase.front;
+        ctx.fillStyle = '#f4f7fc'; ctx.fillRect(f - 1400, cy - 20, 1400, H + 40);
+        for (let k = 0; k < 16; k++) { const r = 16 + rand(k) * 26; ctx.beginPath(); ctx.arc(f + Math.sin(g.time * 5 + k * 2.1) * 10 - 6, cy + (k / 15) * H + Math.cos(g.time * 4 + k) * 8, r, 0, TAU); ctx.fill(); }
+      }
     }
   }
 
@@ -304,6 +416,15 @@ export class Renderer {
       ctx.beginPath(); ctx.ellipse(x + 5, y - 26, 4.2, 6, 0.15, 0, TAU); ctx.fill();
       ctx.beginPath(); ctx.ellipse(x + 9.5, y - 27, 2, 3.2, 0.6, 0, TAU); ctx.fill();
       ctx.fillStyle = C.cream; ctx.fillRect(x + 1.5, y - 34, 7, 3);
+    } else if (g.lv.id === 'lake') {      // the fishing place: a hole, a stool, a small hat by the black water
+      const fy = L.baseGround(g.lv, x - 215) - 2;
+      ctx.fillStyle = '#0d1630'; ctx.beginPath(); ctx.ellipse(x - 215, fy + 1.5, 11, 3.2, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(190,215,245,0.5)'; ctx.fillRect(x - 220 + Math.sin(g.time * 1.3) * 2, fy + 1, 6, 0.9);
+      ctx.strokeStyle = C.trunk; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x - 243, fy); ctx.lineTo(x - 240, fy - 9); ctx.moveTo(x - 231, fy); ctx.lineTo(x - 234, fy - 9); ctx.stroke();
+      ctx.fillStyle = '#7a5a44'; ctx.fillRect(x - 244, fy - 11, 14, 2.6);
+      ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(x - 199, fy - 1, 4.2, Math.PI, TAU); ctx.fill();       // the hat
+      ctx.fillStyle = C.cream; ctx.fillRect(x - 204, fy - 1.6, 10, 2); ctx.beginPath(); ctx.arc(x - 199, fy - 5.6, 1.5, 0, TAU); ctx.fill();
     } else if (g.lv.id === 'meadow') {    // a snow-angel, and a little snow-dog beside it, half blown away
       const ax = x - 150, ay = L.baseGround(g.lv, ax);
       ctx.fillStyle = 'rgba(120,140,190,0.5)';
@@ -351,6 +472,41 @@ export class Renderer {
     ctx.beginPath(); ctx.ellipse(-24, -21, 3, 5, -0.6, 0, TAU); ctx.fill();
     ctx.fillRect(-36, -4, 3.5, 5); ctx.fillRect(-26, -4, 3.5, 5);
     ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(-39, -10); ctx.lineTo(-45 + wag * 3, -18); ctx.stroke();
+    } else if (g.lv.id === 'lake') {
+    // old man on a stool with a short rod
+    ctx.fillRect(-58, -14, 16, 3); ctx.fillRect(-56, -12, 2.5, 12); ctx.fillRect(-46, -12, 2.5, 12);
+    ctx.beginPath(); ctx.moveTo(-60, -14); ctx.lineTo(-56, -44); ctx.quadraticCurveTo(-49, -52, -42, -44); ctx.lineTo(-38, -14); ctx.fill();
+    ctx.fillRect(-44, -20, 16, 6); ctx.fillRect(-32, -18, 5, 18);
+    ctx.beginPath(); ctx.arc(-47, -57, 7, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.ellipse(-47, -63, 10.5, 2.8, 0, 0, TAU); ctx.fill(); ctx.fillRect(-52, -71, 10, 8);
+    ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(-45, -42); ctx.lineTo(-30, -34); ctx.stroke();
+    ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(-30, -34); ctx.lineTo(-8, -46); ctx.lineTo(-8, -2 + Math.sin(g.time * 2) * 1.5); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(-8, 0, 9, 2, 0, 0, TAU); ctx.fill();
+    // the child, arm straight up, a very small fish
+    const hop = Math.abs(Math.sin(g.time * 4)) * 3;
+    ctx.beginPath(); ctx.moveTo(12, 0 - hop); ctx.lineTo(14, -20 - hop); ctx.quadraticCurveTo(19, -25 - hop, 24, -20 - hop); ctx.lineTo(27, 0 - hop); ctx.fill();
+    ctx.beginPath(); ctx.arc(19, -30 - hop, 6, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.arc(19, -37 - hop, 2.2, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(22, -21 - hop); ctx.lineTo(28, -42 - hop); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(28, -47 - hop, 2.2, 4.5, 0.2, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.moveTo(26, -52 - hop); ctx.lineTo(28.5, -50 - hop); ctx.lineTo(31, -53 - hop); ctx.fill();
+    // the dog, sitting, watching the fish
+    ctx.beginPath(); ctx.moveTo(44, 0); ctx.quadraticCurveTo(40, -18, 50, -22); ctx.quadraticCurveTo(62, -16, 62, 0); ctx.fill();
+    ctx.beginPath(); ctx.arc(46, -27, 6.5, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.ellipse(51, -26, 3, 6, -0.3, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(62, -3); ctx.lineTo(70 + Math.sin(g.time * 8) * 2, -6); ctx.stroke();
+    } else if (g.lv.id === 'ravine') {
+    // the bridge: posts and a roof line
+    ctx.fillRect(-70, -66, 140, 3); ctx.fillRect(-66, -64, 3, 64); ctx.fillRect(-10, -64, 3, 64); ctx.fillRect(48, -64, 3, 64);
+    // the dog walks ahead, looking back
+    const st = Math.sin(g.time * 5) * 2;
+    ctx.beginPath(); ctx.ellipse(-36, -15, 15, 7, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(-30, -25, 6, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.ellipse(-25, -23, 2.8, 5.5, -0.4, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(-46, -10); ctx.lineTo(-47 + st, 0); ctx.moveTo(-41, -10); ctx.lineTo(-40 - st, 0); ctx.moveTo(-30, -10); ctx.lineTo(-31 - st, 0); ctx.moveTo(-26, -10); ctx.lineTo(-25 + st, 0); ctx.stroke();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-22, -17); ctx.lineTo(-14, -22); ctx.stroke();
+    // the old man, with the child in his arms, her face hidden in his coat
+    ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(19, -50); ctx.quadraticCurveTo(26, -60, 34, -50); ctx.lineTo(38, 0); ctx.fill();
+    ctx.beginPath(); ctx.arc(27, -64, 7.5, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.ellipse(27, -70, 11, 3, 0, 0, TAU); ctx.fill(); ctx.fillRect(22, -78, 10, 8);
+    ctx.beginPath(); ctx.ellipse(14, -38, 8, 11, 0.5, 0, TAU); ctx.fill();          // the child, curled against him
+    ctx.beginPath(); ctx.arc(18, -50, 5, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(10, -30); ctx.lineTo(6, -22 + st * 0.3); ctx.moveTo(14, -29); ctx.lineTo(11, -20 - st * 0.3); ctx.stroke();   // her boots
+    ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(30, -48); ctx.lineTo(12, -34); ctx.stroke();
     } else if (g.lv.id === 'meadow') {
     // old man kneeling, arms held out
     ctx.beginPath(); ctx.moveTo(22, 0); ctx.lineTo(24, -30); ctx.quadraticCurveTo(31, -40, 38, -30); ctx.lineTo(44, 0); ctx.fill();

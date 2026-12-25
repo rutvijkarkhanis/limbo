@@ -281,5 +281,5 @@ A puppy. No hazards. The hill, two stones, the whistle, the green light.
 
 | | |
 |---|---|
-| Prologue, Chapter 1, Chapter 2 | playable |
-| Chapters 3–22, epilogue | designed |
+| Prologue and Act I (chapters 1–4, with the bridge chase) | playable |
+| Chapters 5–22, epilogue | designed |

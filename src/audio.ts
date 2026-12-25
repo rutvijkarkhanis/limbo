@@ -46,6 +46,9 @@ export class Sound {
 
   hooves() { for (let i = 0; i < 9; i++) this.tone(90 + Math.random() * 40, 0.09, 0.09, 'sine', i * 0.085 + Math.random() * 0.03); }
 
+  crack() { this.tone(1400 + Math.random() * 900, 0.06, 0.05, 'square'); }
+  rumble() { for (let i = 0; i < 14; i++) this.tone(45 + Math.random() * 30, 0.7, 0.16, 'sine', i * 0.35); }
+
   thump() { this.tone(70, 0.35, 0.25, 'sine'); }
 
   chime() {
