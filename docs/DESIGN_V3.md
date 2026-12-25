@@ -204,33 +204,29 @@ is that.
 It ends at a ravine log she will not cross. She sits and watches him go. It is the first time you see
 her properly, and she is thin.
 
-### 6.3 The hoist  (4 insights, hands 3)
+### 6.3 The hoist  (4 insights, hands 3) - playable grey-box in `proto/hoist/`
 
-**The place.** The camp, under a cliff. The lamp is on a ledge high above. The only way up is the
-woodcutters' hoist: a platform on one side, a great basket as counterweight on the other, and between
-them a treadwheel a dog can walk inside, held by a toothed catch that is frozen open.
+Revised while building it. The treadwheel is gone: it added a part without adding a thought. What is
+left is one rope, two weights, one pin, and cold.
 
-**What goes wrong.**
-- Walk in the wheel: the platform rises with the lantern on it. Stop, and it falls back, because the
-  catch does not bite. He cannot be in the wheel and on the platform.
-- Thaw the catch so it bites, and wind the platform up: it stays up, with the lantern on it, and he is
-  on the ground in the dark with the wolf's eyes at the tree line.
+**The place.** The camp, under a cliff. The lamp is on the ledge above. A platform hangs on one end of
+a rope, a basket on the other, and the rope runs round a toothed drum. An iron pin can lock the drum.
+High on a scaffold, reached only by climbing, hauling up and a rope swing, is a shelf of deep snow
+beside the basket. He cannot haul up or swing with the lantern on his back.
+
+**What goes wrong.** Dig snow into the basket and the hoist works perfectly, without him: the platform
+goes up empty while he is still on the shelf.
 
 **What you realise.**
-1. It does not need the wheel at all if the basket is heavier than the platform. There is a deep drift
-   on the shelf above the basket. Climb to it (a scramble up the log stacks) and dig it down into the
-   basket until the rope goes tight.
-2. Now the hoist wants to go up, and only the catch is holding it. Let the catch freeze shut first,
-   then load the basket.
-3. The lantern lights its own fuse. Stand on the platform with the lantern and it warms the frozen
-   catch beside it. A few seconds, a crack, and the platform goes up with both of them on it.
-4. It stops halfway: the basket has come down onto a lip of old snow. He is hanging in the open with a
-   gust coming. Above the basket a loaded bough overhangs it. Bark. The snow comes down into the
-   basket, the lip gives, and the hoist finishes the climb, swinging.
+1. The pin would hold it, but a loose pin falls out. Frost holds it wherever it is. So thaw it, take the
+   flame away, and hold the pin in with his teeth, in the dark, until the cold takes over.
+2. Dug snow goes out behind him. On the shelf he must turn his back to the basket.
+3. The lantern lights its own fuse. Stand on the platform with it and it thaws the pin.
+4. Halfway up, the basket lands on a frozen ledge and he hangs in the open with a gust coming. A loaded
+   bough is over the basket now. Bark.
 
-**Why it is the chapter's hardest.** The first idea you have is the one the machine was built for, and
-it is wrong. The real answer uses the catch backwards, the flame as a timer, and his voice as the last
-push, and the last part has to be seen and done in a few seconds in mid-air.
+**Getting it wrong is never a dead end.** Snow in the basket melts if the flame is set beneath it, and
+the platform comes back down.
 
 ## 7. The rest of Act I, in outline only
 

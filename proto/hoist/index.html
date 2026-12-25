@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Waylight: The Hoist (grey-box)</title>
+<meta name="claude:search" content="Waylight, The Hoist: a playable grey-box of one physics puzzle for a side-scrolling game. A dog with a lantern must get himself and the flame up a cliff using a frozen counterweight hoist, snow, a rope swing and his bark. Plain shapes, touch and keyboard controls.">
+<style>
+html,body{margin:0;height:100%;background:#0b1022;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+{
+// ---------------------------------------------------------------- setup
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const VH = 345, MINW = 560, TAU = Math.PI * 2;
+let VW = 700, SC = 1;
+const dark = document.createElement('canvas'), dctx = dark.getContext('2d');
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = innerWidth, h = Math.min(innerHeight, w * VH / MINW);
+  cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.style.marginTop = (innerHeight - h) / 2 + 'px';
+  cv.width = Math.max(1, Math.round(w * dpr)); cv.height = Math.max(1, Math.round(h * dpr));
+  SC = cv.height / VH; VW = cv.width / SC; dark.width = Math.ceil(cv.width / 3); dark.height = Math.ceil(cv.height / 3);
+}
+addEventListener('resize', resize); resize();
+const rnd = i => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// ---------------------------------------------------------------- the place. y is up-negative; the camp floor is 0
+const XMIN = 150, CLIFF = 872, TOP = -219, XMAX = 1080, LAMP = 960;
+// timber decks you can walk in front of, land on, and haul yourself up at an open end
+const DECKS = [
+  { x0: 205, x1: 350, y: -38 }, { x0: 275, x1: 350, y: -96 },
+  { x0: 470, x1: 640, y: -128 }, { x0: 525, x1: 640, y: -193 }, { x0: 580, x1: 640, y: -262 },
+];
+const ROPE = { x: 410, y: -335, L: 178 };
+const BX = 670, BW = 24, B0 = -228;            // basket: centre, half-width, height of its floor when the platform is down
+const PX = 830, PW = 32, TRAVEL = 213;         // platform: centre, half-width, how far it can rise
+const PIN = { x: 728, y: -20 }, LIP = 110;     // the pin that locks the drum; the frozen ledge the basket lands on halfway
+const BOUGH = { x: 652, y: -172 };
+const FULL = 6, HEAVE = 8.4;                   // most snow you can dig in; load that breaks the frozen ledge
+const fresh = () => ({
+  s: 0, v: 0, snow: 0, frost: 1, stuck: true, pin: 0, held: false, lip: true, stall: 0, bough: 1, heap: 1, gust: 0, gustT: 5, creak: 0, shake: 0,
+  drop: null, lit: 0, seen: {},
+});
+let S = fresh();
+const rim = () => B0 + S.s - 20, floorP = () => -6 - S.s;
+
+// ---------------------------------------------------------------- input
+const keys = new Set(), pad = { axis: 0, jump: false, lan: false, bark: false, hold: false, stick: null, held: new Set(), bot: null };
+addEventListener('keydown', e => {
+  if (/Space|Arrow/.test(e.code)) e.preventDefault(); if (e.repeat) return; keys.add(e.code); audio();
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') pad.jump = true;
+  if (e.code === 'KeyE') pad.lan = true; if (e.code === 'KeyB' || e.code === 'KeyF') pad.bark = true; if (e.code === 'KeyR') restart(true);
+});
+addEventListener('keyup', e => keys.delete(e.code));
+addEventListener('blur', () => { keys.clear(); pad.held.clear(); pad.stick = null; });
+const btns = () => [{ id: 'jump', x: VW - 44, y: VH - 42, r: 25 }, { id: 'hold', x: VW - 102, y: VH - 32, r: 21 }, { id: 'lan', x: VW - 48, y: VH - 100, r: 20 }, { id: 'bark', x: VW - 106, y: VH - 84, r: 18 }];
+const toV = e => { const r = cv.getBoundingClientRect(), k = VH / r.height; return [(e.clientX - r.left) * k, (e.clientY - r.top) * k]; };
+const tb = new Map(); let touchUI = matchMedia('(pointer: coarse)').matches;
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); audio(); if (e.pointerType === 'touch') touchUI = true;
+  const [x, y] = toV(e);
+  if (x > VW - 74 && y < 34) { restart(true); return; }
+  for (const b of btns()) if (Math.hypot(x - b.x, y - b.y) < b.r + 8) { pad.held.add(b.id); tb.set(e.pointerId, b.id); if (b.id !== 'hold') pad[b.id] = true; return; }
+  if (!pad.stick) pad.stick = { id: e.pointerId, ox: x, x };
+});
+cv.addEventListener('pointermove', e => { if (pad.stick && e.pointerId === pad.stick.id) pad.stick.x = toV(e)[0]; });
+const up = e => { if (pad.stick && e.pointerId === pad.stick.id) pad.stick = null; const b = tb.get(e.pointerId); if (b) { pad.held.delete(b); tb.delete(e.pointerId); } };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+function poll() {
+  if (pad.bot) { pad.axis = pad.bot.axis || 0; pad.hold = !!pad.bot.hold; return; }
+  let a = 0; if (keys.has('ArrowLeft') || keys.has('KeyA')) a--; if (keys.has('ArrowRight') || keys.has('KeyD')) a++;
+  if (pad.stick) { const d = pad.stick.x - pad.stick.ox; if (Math.abs(d) > 5) a = clamp(d / 28, -1, 1); }
+  pad.axis = a; pad.hold = keys.has('ArrowDown') || keys.has('KeyS') || pad.held.has('hold');
+}
+
+// ---------------------------------------------------------------- sound
+let ac = null, windGain = null, windBP = null;
+function noiseBuf(ctxA, secs) { const b = ctxA.createBuffer(1, Math.floor(ctxA.sampleRate * secs), ctxA.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; }
+
+function audio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  ac = new AC(); const n = ac.createBufferSource(); n.buffer = noiseBuf(ac, 3); n.loop = true;
+  windBP = ac.createBiquadFilter(); windBP.type = 'bandpass'; windBP.frequency.value = 320; windBP.Q.value = 0.5;
+  windGain = ac.createGain(); windGain.gain.value = 0.02; n.connect(windBP).connect(windGain).connect(ac.destination); n.start();
+}
+function woof(A, out, t, pitch, loud) {
+  const dur = 0.17, env = A.createGain(), drive = A.createWaveShaper(), mix = A.createGain();
+  const c = new Float32Array(512); for (let i = 0; i < 512; i++) { const x = i / 255.5 - 1; c[i] = Math.tanh(x * 2.6); } drive.curve = c;
+  for (const [type, mul, g] of [['sawtooth', 1, 0.6], ['square', 0.5, 0.25], ['sawtooth', 1.013, 0.35]]) {
+    const o = A.createOscillator(), og = A.createGain(); o.type = type; og.gain.value = g;
+    o.frequency.setValueAtTime(pitch * 0.8 * mul, t); o.frequency.linearRampToValueAtTime(pitch * 1.45 * mul, t + 0.028); o.frequency.exponentialRampToValueAtTime(pitch * 0.62 * mul, t + dur);
+    o.connect(og).connect(mix); o.start(t); o.stop(t + dur + 0.05);
+  }
+  const n = A.createBufferSource(), ng = A.createGain(), nf = A.createBiquadFilter(); n.buffer = noiseBuf(A, 0.25); nf.type = 'bandpass'; nf.frequency.value = 1700; nf.Q.value = 0.6;
+  ng.gain.setValueAtTime(0.9, t); ng.gain.exponentialRampToValueAtTime(0.05, t + 0.07); n.connect(nf).connect(ng).connect(mix); n.start(t); n.stop(t + dur + 0.05);
+  const rasp = A.createOscillator(), rg = A.createGain(), am = A.createGain(); rasp.frequency.value = 62; rg.gain.value = 0.4; am.gain.value = 0.7; rasp.connect(rg).connect(am.gain); rasp.start(t); rasp.stop(t + dur + 0.05);
+  mix.connect(am).connect(drive);
+  for (const [f0, f1, q, g] of [[520, 760, 3.5, 1], [1050, 1350, 5, 0.75], [2300, 2700, 6, 0.3]]) {      // the mouth opens: resonances slide up
+    const f = A.createBiquadFilter(), fg = A.createGain(); f.type = 'bandpass'; f.Q.value = q; fg.gain.value = g;
+    f.frequency.setValueAtTime(f0, t); f.frequency.linearRampToValueAtTime(f1, t + 0.05); f.frequency.linearRampToValueAtTime(f0 * 0.9, t + dur);
+    drive.connect(f).connect(fg).connect(env);
+  }
+  env.gain.setValueAtTime(0.0001, t); env.gain.exponentialRampToValueAtTime(loud, t + 0.012); env.gain.setValueAtTime(loud, t + 0.06); env.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.03);
+  env.connect(out);
+}
+function barkSound(A, dest, t) {
+  const out = A.createGain(); out.gain.value = 0.9; out.connect(dest);
+  const dl = A.createDelay(1), fb = A.createGain(), lp = A.createBiquadFilter(); dl.delayTime.value = 0.31; fb.gain.value = 0.28; lp.type = 'lowpass'; lp.frequency.value = 1100;   // the wood answers
+  out.connect(dl); dl.connect(lp).connect(fb).connect(dl); lp.connect(dest);
+  woof(A, out, t, 215, 0.8); woof(A, out, t + 0.24, 200, 0.6);
+}
+
+function hit(freq, dur, loud, q = 1) {         // a struck or cracking thing: filtered noise with a fast fall
+  if (!ac) return; const t = ac.currentTime, n = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  n.buffer = noiseBuf(ac, dur + 0.05); f.type = 'bandpass'; f.frequency.setValueAtTime(freq, t); f.frequency.exponentialRampToValueAtTime(freq * 0.5, t + dur); f.Q.value = q;
+  g.gain.setValueAtTime(loud, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur); n.connect(f).connect(g).connect(ac.destination); n.start(t);
+}
+function groan(freq, dur, loud) {              // rope and timber taking weight
+  if (!ac) return; const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain(), f = ac.createBiquadFilter();
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(freq, t); o.frequency.linearRampToValueAtTime(freq * 1.35, t + dur); f.type = 'bandpass'; f.frequency.value = freq * 7; f.Q.value = 5;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(loud, t + dur * 0.4); g.gain.linearRampToValueAtTime(0.0001, t + dur); o.connect(f).connect(g).connect(ac.destination); o.start(t); o.stop(t + dur);
+}
+
+// ---------------------------------------------------------------- bodies
+const newDog = () => ({ x: 440, y: 0, vx: 0, vy: 0, on: true, f: 1, fs: 1, phase: 0, crouch: 0, land: 0, carry: true, digT: 0, digging: 0, pull: 0,
+  ear: 0, earV: 0, tail: 0, tailV: 0, flap: 0, flapV: 0, look: 0, blink: 0, breath: 0, idle: 0, shiver: 0, lean: 0, air: 0, barkT: 0, run: 0,
+  ride: null, mode: 'free', t: 0, edge: null, ang: 0, w: 0, cool: 0 });
+const newLan = () => ({ x: 440, y: 0, vy: 0, a: 0, av: 0, flame: 1, out: 0, px: 0, py: 0, lean: 0, ride: null });
+const dog = newDog(), lan = newLan(), puffs = [];
+const BODY = 13, LEG = 17;
+let time = 0, clock = 0, falls = 0, dead = 0, fade = 1, snap = null; const cam = { x: 440, y: 0 };
+
+// what is under a point: the highest surface at or below `from`
+function under(x, from) {
+  let y = x > CLIFF ? TOP : 0, id = x > CLIFF ? 'rock' : 'ground';
+  if (y < from) { y = 0; id = 'ground'; }
+  const tryIt = (x0, x1, t, n) => { if (x > x0 && x < x1 && t >= from && t < y) { y = t; id = n; } };
+  for (const d of DECKS) tryIt(d.x0, d.x1, d.y, 'deck');
+  tryIt(BX - BW, BX + BW, rim(), 'basket'); tryIt(PX - PW, PX + PW + 9, floorP(), 'plat');
+  return { y, id };
+}
+const gy = x => { const u = under(x, dog.y - 11).y; return dog.on && u - dog.y > 11 ? dog.y + 5 : u; };
+function kick(x, y, n, dir) { for (let k = 0; k < n; k++) puffs.push({ x, y, vx: dir * (30 + Math.random() * 60) + (Math.random() - 0.5) * 40, vy: -40 - Math.random() * 70, r: 0.8 + Math.random() * 1.6, life: 0.9, max: 0.9, kind: 'snow' }); }
+const save = tag => { if (tag && S.seen[tag]) return; if (tag) S.seen[tag] = 1; snap = JSON.stringify({ S, dog, lan }); };
+function restart(full) {
+  if (full) { S = fresh(); Object.assign(dog, newDog()); Object.assign(lan, newLan()); clock = 0; falls = 0; save(); }
+  else { const o = JSON.parse(snap); S = o.S; Object.assign(dog, o.dog); Object.assign(lan, o.lan); lan.flame = 1; }
+  puffs.length = 0; dead = 0; fade = 1; pad.jump = pad.lan = pad.bark = false;
+}
+function die() { if (!dead && !S.lit) { dead = 0.001; falls++; } }
+
+function machine(dt) {
+  // the pin: frost holds it wherever it is; warmth lets it go, and a loose pin falls out
+  const near = Math.hypot(lan.x - PIN.x, lan.y - 8 - PIN.y) < 145 && lan.flame > 0;
+  S.frost = clamp(S.frost + (near ? -dt / 4.2 : dt / 6), 0, 1);
+  if (S.frost >= 1 && !S.stuck) { S.stuck = true; if (S.pin > 0.9) { hit(2600, 0.12, 0.25, 6); save('pin'); } }
+  if (S.frost <= 0 && S.stuck) { S.stuck = false; hit(900, 0.3, 0.35, 3); kick(PIN.x, PIN.y, 5, 0); }
+  if (!S.stuck) S.pin = clamp(S.pin + (S.held ? dt / 0.35 : -dt / 0.2), 0, 1);
+  const locked = S.pin > 0.9;
+  // weights on either end of one rope
+  const P = 3 + (dog.ride === 'plat' ? 2.2 : 0) + ((dog.carry ? dog.ride : lan.ride) === 'plat' ? 0.5 : 0);
+  const B = 1 + S.snow + (dog.ride === 'basket' ? 2.2 : 0) + ((dog.carry ? dog.ride : lan.ride) === 'basket' ? 0.5 : 0), net = B - P;
+  let want = locked || Math.abs(net) < 0.15 ? 0 : clamp(net * 42, -110, 110);
+  S.v += clamp(want - S.v, -260 * dt, 260 * dt); if (locked) S.v = 0;
+  let ns = S.s + S.v * dt; const s0 = S.s;
+  if (S.lip && s0 <= LIP && ns > LIP) {
+    if (B >= HEAVE) { S.lip = false; S.shake = 1; hit(500, 0.6, 0.6); kick(BX, B0 + LIP, 22, 0); }
+    else { ns = LIP; if (S.v > 8) { hit(240, 0.25, 0.5); S.shake = 0.6; kick(BX, B0 + LIP, 6, 0); if (dog.ride === 'plat' && !S.stall) { S.gustT = 1.3; S.gust = 0; } } S.v = 0; S.stall += dt; }
+  } else if (S.lip && Math.abs(ns - LIP) < 0.5) S.stall += dt; else S.stall = 0;
+  if (ns > TRAVEL || ns < 0) { ns = clamp(ns, 0, TRAVEL); if (Math.abs(S.v) > 20) { hit(170, 0.3, 0.5); S.shake = 0.6; } S.v = 0; }
+  S.s = ns;
+  if (locked && net > 1) { S.creak -= dt; if (S.creak < 0) { S.creak = 1.6 + Math.random(); groan(70, 0.5, 0.05 + 0.02 * Math.min(net, 4)); S.shake = Math.max(S.shake, 0.12); } }
+  if (Math.abs(S.v) > 5 && (S.creak -= dt * 4) < 0) { S.creak = 1.2; groan(55 + Math.random() * 25, 0.35, 0.06); }
+  if (locked && S.stuck && 1 + S.snow > 6 && dog.on) save('load');
+  if (!locked && S.v > 6 && S.s < 30 && dog.ride === 'plat' && dog.carry && net > 0) save('lift');
+  S.shake = Math.max(0, S.shake - dt * 2);
+  // warmth rises: snow in the basket melts over the flame, and drains away
+  const lx = lan.x, ly = lan.y - 8, fl = B0 + S.s;
+  if (lan.flame > 0 && Math.abs(lx - BX) < 34 && ly > fl - 34 && ly < fl + 130 && S.snow > 0) { S.snow = Math.max(0, S.snow - dt * (ly - fl < 50 ? 1.1 : 0.55)); if (Math.random() < 0.25) puffs.push({ x: BX + (Math.random() - 0.5) * 36, y: fl, vx: 0, vy: 40, r: 1, life: 1, max: 1, kind: 'drip' }); }
+  // the bough: sheds everything at a bark, and loads again from the storm
+  S.bough = Math.min(1, S.bough + dt / 12); S.heap = Math.min(1, S.heap + dt / 14);
+  if (S.drop) { const d = S.drop; d.vy += 560 * dt; d.y += d.vy * dt; const r = rim(); if (d.y > r && d.y0 < r + 4) { S.snow = Math.min(9, S.snow + 3 * d.m); S.shake = 0.5; hit(300, 0.35, 0.5); kick(BX, r, 14, 0); S.drop = null; } else if (d.y > 0) { hit(200, 0.3, 0.3); kick(BX, 0, 14, 0); S.drop = null; } }
+  // wind, only above the roofs; it comes from the open side
+  S.gustT -= dt; if (S.gustT < 0) S.gustT = 7.5; S.gust = S.gustT < 0.02 ? 0 : clamp(S.gust + (S.gustT > 4 || S.gustT < 0.01 ? dt * 2 : -dt), 0, 1);
+}
+const windAt = y => 0.1 + 0.9 * S.gust * smooth((-y - 60) / 45);
+
+function bodyStep(dt) {
+  const d = dog, a = pad.axis; d.cool -= dt;
+  if (d.mode === 'haul') {                       // forepaws over the edge, hind legs scrabbling, then up
+    d.t += dt / 0.62; const u = smooth((d.t - 0.25) / 0.75), e = d.edge;
+    d.x = lerp(e.x - d.f * 13, e.x + d.f * 14, u); d.y = lerp(e.y + 34, e.y, smooth((d.t - 0.15) / 0.65)); d.vx = d.vy = 0;
+    if (d.t >= 1) { d.mode = 'free'; d.on = true; d.y = e.y; d.land = 0.5; } pad.jump = false; return;
+  }
+  if (d.mode === 'rope') {                       // teeth in the rope, the whole dog a pendulum
+    d.w += (-560 / ROPE.L * Math.sin(d.ang) + a * 1.7 * Math.cos(d.ang) - d.w * 0.12) * dt; d.ang = clamp(d.ang + d.w * dt, -1.15, 1.15); if (Math.abs(d.ang) >= 1.15) d.w = 0;
+    d.x = ROPE.x + Math.sin(d.ang) * ROPE.L; d.y = ROPE.y + Math.cos(d.ang) * ROPE.L + 34;
+    if (Math.abs(a) > 0.3) d.f = a > 0 ? 1 : -1;
+    if (pad.jump) { d.mode = 'free'; d.on = false; d.air = 0.2; d.vx = d.w * ROPE.L * Math.cos(d.ang) * 1.05; d.vy = -d.w * ROPE.L * Math.sin(d.ang) - 105; d.y -= 4; d.cool = 0.5; }
+    pad.jump = false; return;
+  }
+  // the pin, between his teeth
+  const canPin = d.on && Math.abs(d.x + d.f * 20 - PIN.x) < 24 && Math.abs(d.y) < 4, pulling = pad.hold && canPin;
+  S.held = pulling && !S.stuck; d.pull = lerp(d.pull, pulling ? 1 : 0, dt * 10);
+  d.shiver = lerp(d.shiver, pulling && S.stuck ? 1.4 : S.held ? 0.5 : 0, dt * 6);
+  // digging, only where there is snow deep enough: the shelf, or the basket itself
+  const onShelf = d.on && d.ride === 'deck' && d.y < -255, dig = pad.hold && !canPin && d.on && (onShelf || d.ride === 'basket' || d.y > -3);
+  d.digging = lerp(d.digging, dig ? 1 : 0, dt * 9);
+  if (d.digging > 0.6) {
+    d.digT += dt; if (Math.random() < 0.6) kick(d.x + d.f * 14, d.y - 2, 1, -d.f * 1.3);
+    if (Math.random() < dt * 9) hit(1500, 0.08, 0.05);
+    if (onShelf && d.f < 0 && S.heap > 0.02) { S.heap -= dt * 0.1; if (S.snow < FULL) S.snow = Math.min(FULL, S.snow + dt * 0.95); }       // it goes out behind him, over the edge
+    else if (d.ride === 'basket') S.snow = Math.max(0, S.snow - dt * 1.3);
+  }
+  if (pulling) d.x = lerp(d.x, 731 - d.f * 31 - (1 - S.pin) * 8 * d.f, Math.min(1, dt * 9));      // he steps in until his teeth are on it
+  const still = Math.max(d.digging, pulling ? 1 : 0), want = a * 128 * (1 - still);
+  d.vx += clamp(want - d.vx, -(d.on ? 460 : 260) * dt, (d.on ? 460 : 260) * dt);
+  if (Math.abs(a) > 0.1 && still < 0.5) d.f = a > 0 ? 1 : -1;
+  let nx = clamp(d.x + d.vx * dt, XMIN, XMAX - 40);
+  if (nx > CLIFF - 11 && d.y > TOP + 10) { nx = Math.min(nx, Math.max(d.x, CLIFF - 11)); d.vx = 0; }
+  d.x = nx;
+  if (d.on) {
+    const u = under(d.x, d.y - 9);
+    if (d.ride === 'plat' && u.id === 'plat' || d.ride === 'basket' && u.id === 'basket') d.y = u.y;
+    if (u.y - d.y > 9) { d.on = false; d.vy = 0; d.air = 0; d.ride = null; } else { d.y = Math.abs(u.y - d.y) < 1 ? u.y : lerp(d.y, u.y, Math.min(1, dt * 24)); d.ride = u.id; }
+    if (pad.jump && still < 0.4 && d.crouch <= 0) d.crouch = 0.07;
+    if (d.crouch > 0) { d.crouch -= dt; if (d.crouch <= 0) { d.vy = -236; d.on = false; d.air = 0; d.ride = null; hit(700, 0.08, 0.07); } }
+  } else {
+    const y0 = d.y; d.vy += 560 * dt; d.y += d.vy * dt; d.air += dt;
+    if (!d.carry && d.cool <= 0 && d.vy > -150) {
+      const mx = d.x + d.f * 22, my = d.y - 28, t = clamp((my - ROPE.y) / ROPE.L, 0, 1.12);
+      if (Math.abs(mx - ROPE.x) < 13 && t > 0.5 && t < 1.1) { d.mode = 'rope'; d.ang = 0; d.w = d.vx / ROPE.L; d.vx = 0; hit(1200, 0.07, 0.12); return; }
+      for (const k of DECKS) { const ex = d.f > 0 ? k.x0 : k.x1, gap = d.y - k.y; if (gap > 4 && gap < 36 && (d.x + d.f * 11 - ex) * d.f > -14 && (d.x + d.f * 11 - ex) * d.f < 26 && a * d.f > 0.2) { d.mode = 'haul'; d.t = 0; d.edge = { x: ex, y: k.y }; d.ride = null; hit(500, 0.1, 0.12); return; } }
+      const pf = floorP(), gap = d.y - pf; if (S.s > 25 && gap > 4 && gap < 36 && d.f > 0 && Math.abs(d.x + 11 - (PX - PW)) < 15 && a > 0.2) { d.mode = 'haul'; d.t = 0; d.edge = { x: PX - PW, y: pf }; return; }
+    }
+    if (d.vy > 0) { const u = under(d.x, Math.min(y0, d.y) - 2.5); if (d.y >= u.y) { d.y = u.y; d.on = true; d.ride = u.id; d.land = Math.min(1, d.vy / 260); hit(180, 0.12, 0.1 + d.vy / 2400); kick(d.x, u.y, 4 + d.vy / 40, 0); if (d.vy > 425) die(); if (d.carry && d.vy > 300) lan.flame -= 0.35; } }
+  }
+}
+
+function update(dt) {
+  time += dt; poll();
+  if (dead) { dead += dt; fade = clamp(dead / 0.7, 0, 1); if (dead > 1) restart(false); pad.jump = pad.lan = pad.bark = false; return; }
+  fade = Math.max(0, fade - dt * 1.6); if (!S.lit) clock += dt;
+  const d = dog; machine(dt);
+  // a rider is carried by the thing it stands on
+  if (d.on && d.ride === 'plat') d.y = floorP(); if (d.on && d.ride === 'basket') d.y = rim();
+  bodyStep(dt);
+  d.fs = lerp(d.fs, d.f, dt * 11); d.land = Math.max(0, d.land - dt * 4); d.run = d.on ? smooth((Math.abs(d.vx) - 72) / 40) : 0;
+  d.phase += Math.abs(d.vx) * dt / (lerp(17, 30, d.run) / lerp(0.62, 0.4, d.run));
+  const w = windAt(d.y - 12); d.lean = lerp(d.lean, d.on ? Math.max(0, w - 0.25) * 0.8 : 0, dt * 5);
+  if (pad.bark && d.barkT <= 0 && d.mode !== 'rope' && !S.held) {
+    d.barkT = 0.5; if (ac) barkSound(ac, ac.destination, ac.currentTime);
+    if (Math.hypot(d.x - BOUGH.x, d.y - BOUGH.y) < 235 && S.bough > 0.35 && !S.drop) { S.drop = { x: BX, y: BOUGH.y, y0: BOUGH.y, vy: 0, m: S.bough }; S.bough = 0; }
+  }
+  if (d.barkT > 0) { const b0 = barkPulse(); d.barkT -= dt; if (barkPulse() > 0.5 && b0 <= 0.5) { const h = headPos(); puffs.push({ x: h.mx, y: h.my, vx: d.f * 30, vy: -6, r: 3, life: 0.7, max: 0.7, kind: 'breath' }, { x: h.mx, y: h.my, vx: 0, vy: 0, r: 6, life: 0.55, max: 0.55, kind: 'ring' }); } }
+  if (windGain) { windGain.gain.value = 0.015 + 0.11 * w; windBP.frequency.value = 260 + 520 * w; }
+  // ears, tail, cloth: the wind comes from the left here
+  const acc = (d.vx - (d.pvx || 0)) / Math.max(dt, 1e-3); d.pvx = d.vx; d.idle = Math.abs(d.vx) < 4 && d.on ? d.idle + dt : 0;
+  const spring = (p, v, target, k, c) => { d[v] += ((target - d[p]) * k - d[v] * c) * dt; d[p] += d[v] * dt; };
+  spring('ear', 'earV', d.f * w * 0.9 - d.vx * 0.004 - acc * 0.0006 + (d.on ? 0 : d.vy * 0.004 * d.f), 120, 9);
+  spring('tail', 'tailV', d.f * w * 0.3 + (S.lit ? Math.sin(time * 11) * 0.5 : 0), 60, 7);
+  spring('flap', 'flapV', w * (1.4 + Math.sin(time * 23) * 0.4) - d.vx * 0.006, 150, 8);
+  d.look = lerp(d.look, d.idle > 2.5 ? Math.sin(time * 0.6) * 0.5 + 0.5 : 0, dt * 2); d.blink = (time % 4.3) < 0.12 ? 1 : 0;
+  // the lantern
+  if (pad.lan && d.on && d.mode === 'free') { if (d.carry) { d.carry = false; lan.x = d.x + d.f * 19; lan.y = d.y - 6; lan.vy = 0; lan.ride = null; if (lan.x > CLIFF - 6 && d.y > TOP + 5) lan.x = CLIFF - 8; } else if (Math.abs(d.x - lan.x) < 28 && Math.abs(d.y - lan.y) < 14) { d.carry = true; lan.ride = null; } hit(2200, 0.05, 0.1, 5); }
+  const h = hookPos();
+  if (d.carry) {
+    const pvx = (h.mx - lan.px) / Math.max(dt, 1e-3), pax = (pvx - (lan.pvx || 0)) / Math.max(dt, 1e-3); lan.pvx = pvx;
+    lan.av += (-46 * Math.sin(lan.a) - 3.4 * lan.av - clamp(pax, -900, 900) * 0.01 * Math.cos(lan.a) - (w - 0.1) * 6) * dt; lan.a = clamp(lan.a + lan.av * dt, -0.6, 0.6);
+    lan.px = h.mx; lan.py = h.my; lan.x = h.mx - Math.sin(lan.a) * 12; lan.y = h.my + Math.cos(lan.a) * 17.5;
+  } else {
+    lan.a = 0; const u = under(lan.x, lan.y - (lan.ride ? 9 : 2)); if (lan.y < u.y - 1.5 && !(lan.ride === u.id && u.y - lan.y < 6)) { lan.vy += 560 * dt; lan.y = Math.min(u.y, lan.y + lan.vy * dt); lan.ride = null; if (lan.y >= u.y && lan.vy > 200) lan.flame = 0; } else { lan.y = u.y; lan.vy = 0; lan.ride = u.id; }
+    lan.px = lan.x; lan.py = lan.y - 15;
+  }
+  const shield = !d.carry && d.x < lan.x && lan.x - d.x < 27 && Math.abs(d.y - lan.y) < 6 ? 0.2 : 1, lw = windAt(lan.y - 8) * shield;
+  lan.lean = lerp(lan.lean, -lw, dt * 8); lan.flame = clamp(lan.flame + (lw > 0.35 ? -0.26 * lw : lan.y < -70 && !S.lit && d.y > TOP + 20 ? 0 : 0.3) * dt, 0, 1); if (lan.flame <= 0) die();
+  if (!S.lit && d.carry && d.on && d.x > LAMP - 34 && d.y < TOP + 6) { S.lit = 0.001; hit(1800, 0.5, 0.1, 8); } if (S.lit) S.lit += dt;
+  for (const p of puffs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; if (p.kind === 'snow' || p.kind === 'drip') p.vy += 300 * dt; else p.r += dt * (p.kind === 'ring' ? 230 : 5); }
+  for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].life <= 0) puffs.splice(i, 1);
+  // frame the machine: when he is near it, all of it stays in view
+  const tx = clamp(lerp(d.x + d.fs * 40, lerp(530, 850, smooth((d.x - 520) / 160)), 0.5), XMIN - 40 + VW / 2, 1150 - VW / 2), ty = clamp(d.y * 0.62, -170, 0) ;
+  cam.x = lerp(cam.x, tx - VW / 2, time < 0.1 ? 1 : dt * 2.6); cam.y = lerp(cam.y, ty - VH + 60, time < 0.1 ? 1 : dt * 2.6);
+  pad.jump = pad.lan = pad.bark = false;
+}
+
+function rig() {
+  const d = dog, f = d.f, L = BODY * Math.max(0.35, Math.abs(d.fs));
+  const walk = clamp(Math.abs(d.vx) / 30, 0, 1), run = d.run, rock = Math.sin(d.phase * TAU) * run;
+  const bob = Math.sin(d.phase * TAU * 2) * 0.9 * walk + Math.sin(time * 1.9) * 0.35 * (1 - walk) + Math.sin(time * 38) * 0.5 * d.shiver;
+  const sink = d.land * 5 + (d.crouch > 0 ? 4 : 0);
+  const hx = d.x - f * L, cx = d.x + f * L;
+  let hy = (d.on ? gy(hx) : d.y) - LEG + sink + bob + d.lean * 1.5 - rock * 3 - run * 1.5, cy = (d.on ? gy(cx) : d.y) - LEG + sink - bob * 0.6 + d.digging * 7 + d.pull * 1 + d.lean * 2.5 + rock * 3 - run * 1.5;
+  if (!d.on) { const tilt = clamp(d.vy / 200, -1, 1) * 5; hy -= tilt * 0.6; cy += tilt; }
+  const feet = [];
+  const OFF = [0, lerp(0.27, 0.46, run), lerp(0.5, 0.1, run), lerp(0.77, 0.56, run)], duty = lerp(0.62, 0.4, run);               // near-hind, near-fore, far-hind, far-fore: a walking gait
+  for (let j = 0; j < 4; j++) {
+    const fore = j % 2 === 1, far = j >= 2, ax = (fore ? cx - f * 2 : hx + f * 2) + (far ? f * 1.5 : 0), ay = (fore ? cy : hy) + 2;
+    let ph = (d.phase + OFF[j]) % 1, fx, fy;
+    const stride = lerp(17, 30, run) * walk * (j === 0 ? 0.8 : 1);                       // he favours one hind leg
+    if (!d.on) { const t = clamp(d.air * 3, 0, 1); fx = ax + f * (fore ? 7 : -8) * t; fy = ay + LEG - 3 - t * (fore ? 3 : 1); }
+    else if (fore && d.digging > 0.5) { const s = Math.sin(d.digT * 24 + (far ? Math.PI : 0)); fx = cx + f * (9 + s * 6); fy = gy(fx) - (s > 0 ? 4 : 0); }
+    else {
+      if (ph < duty) { fx = ax + f * stride * (0.5 - ph / duty); fy = gy(fx); }
+      else { const u = (ph - duty) / (1 - duty), e = u * u * (3 - 2 * u); fx = ax + f * stride * (-0.5 + e); fy = gy(fx) - Math.sin(u * Math.PI) * lerp(5.5, 10, run) * walk; }
+    }
+    // two bones, bent the way a dog's leg bends
+    const a = fore ? 9 : 8, b = fore ? 9.5 : 11, dx = fx - ax, dy = fy - ay, dist = clamp(Math.hypot(dx, dy), 3, a + b - 0.2);
+    const ca = (a * a + dist * dist - b * b) / (2 * a * dist), ang = Math.atan2(dy, dx) + Math.acos(clamp(ca, -1, 1)) * (fore ? f : -f) * (fore ? 0.55 : 1);
+    feet.push({ ax, ay, kx: ax + Math.cos(ang) * a, ky: ay + Math.sin(ang) * a, fx: ax + dx / Math.hypot(dx, dy) * dist, fy: ay + dy / Math.hypot(dx, dy) * dist, far, fore, plant: ph < duty });
+  }
+  return { hx, hy, cx, cy, feet, L };
+}
+function headPos() {
+  const d = dog, f = d.f, r = rigCache || rig();
+  const bp = barkPulse(), drop = d.digging * 9 + d.pull * 6 + d.lean * 5 - bp * 5 - d.look * 2 + Math.sin(d.phase * TAU * 2 + 1) * 0.8;
+  const nx = r.cx + f * 6, ny = r.cy - 5, x = nx + f * (8 + bp * 2.5), y = ny - 8 + drop;
+  return { nx, ny, x, y, mx: x + f * 9.5, my: y + 2.5 };
+}
+let rigCache = null;
+function barkPulse() { const u = 1 - dog.barkT / 0.5; return dog.barkT > 0 ? Math.max(0, Math.sin(clamp(u < 0.48 ? u / 0.36 : (u - 0.48) / 0.36, 0, 1) * Math.PI)) * (u < 0.48 ? 1 : 0.75) : 0; }
+function hookPos() { const r = rigCache || rig(), f = dog.f; return { mx: r.cx - f * 5, my: r.cy - 31.5 }; }
+
+
+// ---------------------------------------------------------------- drawing
+const C = { coat: '#b8673a', coatD: '#8a4a2a', coatL: '#d2874f', cream: '#eadcc6', nose: '#241c20', red: '#c93a3c', iron: '#1e1e28' };
+function drawDog(r) {
+  const d = dog, f = d.f, H = headPos();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // a soft shadow thrown away from the light
+  const away = Math.sign(d.x - lan.x) || -f, gyd = gy(d.x), dist = clamp(Math.abs(d.x - lan.x) / 60, 0.3, 2.2);
+  ctx.fillStyle = `rgba(40,56,110,${0.34 * lan.flame})`; ctx.beginPath(); ctx.ellipse(d.x + away * (10 + dist * 16), gyd + 2.5, 20 + dist * 20, 3.2, 0, 0, TAU); ctx.fill();
+  const leg = (L, far) => {
+    ctx.strokeStyle = far ? C.coatD : C.coat; ctx.lineWidth = L.fore ? 4.2 : 4.8; ctx.beginPath(); ctx.moveTo(L.ax, L.ay); ctx.lineTo(L.kx, L.ky); ctx.stroke();
+    ctx.lineWidth = 3.2; ctx.beginPath(); ctx.moveTo(L.kx, L.ky); ctx.lineTo(L.fx, L.fy - 1.4); ctx.stroke();
+    ctx.strokeStyle = far ? '#b9a892' : C.cream; ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(L.fx, L.fy - 1.4); ctx.lineTo(L.fx + f * 2.2, L.fy - 1.2); ctx.stroke();   // white socks
+  };
+  for (const L of r.feet) if (L.far) leg(L, true);
+  // tail: low, as an old dog carries it
+  const tb = { x: r.hx - f * 7, y: r.hy - 3 }, ta = 0.9 + d.tail * f * -1;
+  ctx.strokeStyle = C.coat; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(tb.x, tb.y);
+  ctx.quadraticCurveTo(tb.x - f * 9, tb.y + 1 + d.tail * 3, tb.x - f * (8 + Math.cos(ta) * 6) + d.tail * 5, tb.y + 4 + Math.sin(ta) * 9); ctx.stroke();
+  ctx.strokeStyle = C.cream; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.moveTo(tb.x - f * (8 + Math.cos(ta) * 5) + d.tail * 5, tb.y + 3 + Math.sin(ta) * 8); ctx.lineTo(tb.x - f * (8 + Math.cos(ta) * 6) + d.tail * 5, tb.y + 4 + Math.sin(ta) * 9); ctx.stroke();
+  // body: deep chest, tucked waist, a back that has begun to sway
+  const br = Math.sin(time * 1.9) * 0.5;
+  ctx.fillStyle = C.coat; ctx.beginPath();
+  ctx.moveTo(r.hx - f * 8, r.hy - 1);
+  ctx.quadraticCurveTo(r.hx - f * 7, r.hy - 9, r.hx + f * 2, r.hy - 8.5);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 - 6.5, r.cx - f * 2, r.cy - 10);
+  ctx.quadraticCurveTo(r.cx + f * 9, r.cy - 10, r.cx + f * 9.5, r.cy - 1);
+  ctx.quadraticCurveTo(r.cx + f * 9, r.cy + 9 + br, r.cx - f * 2, r.cy + 9 + br);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 5.5, r.hx + f * 1, r.hy + 5.5);
+  ctx.quadraticCurveTo(r.hx - f * 8, r.hy + 7, r.hx - f * 8, r.hy - 1); ctx.fill();
+  ctx.fillStyle = C.coatD; ctx.beginPath();                               // darker saddle
+  ctx.moveTo(r.hx - f * 5, r.hy - 6.5); ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 - 8.5, r.cx + f * 1, r.cy - 9.6);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 - 1, r.hx - f * 5, r.hy - 6.5); ctx.fill();
+  ctx.fillStyle = C.cream; ctx.beginPath();                               // chest and belly
+  ctx.moveTo(r.cx + f * 9, r.cy + 1); ctx.quadraticCurveTo(r.cx + f * 8, r.cy + 9 + br, r.cx - f * 2, r.cy + 9 + br);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 5.5, r.hx + f * 3, r.hy + 5.2);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 2, r.cx + f * 3, r.cy + 3.5); ctx.quadraticCurveTo(r.cx + f * 7, r.cy + 3, r.cx + f * 9, r.cy + 1); ctx.fill();
+  if (d.lean > 0.25) { ctx.strokeStyle = C.coatL; ctx.lineWidth = 1; for (let k = 0; k < 5; k++) { const px = lerp(r.hx, r.cx, k / 4), py = lerp(r.hy, r.cy, k / 4) - 8.5; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - 4 * d.lean - Math.sin(time * 30 + k) * 1.2, py - 1.6); ctx.stroke(); } }   // fur lifting in the wind
+  // the keeper's harness: a girth strap, and an ash bow over the shoulders that the lantern hangs from
+  ctx.strokeStyle = '#3a2a26'; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.moveTo(r.cx - f * 3, r.cy - 10); ctx.quadraticCurveTo(r.cx - f * 1, r.cy, r.cx - f * 3.5, r.cy + 9 + br); ctx.stroke();
+  const bA = { x: r.cx - f * 15, y: lerp(r.cy, r.hy, 15 / (2 * r.L)) - 8.6 }, bB = { x: r.cx + f * 5, y: r.cy - 9.4 }, top = Math.min(bA.y, bB.y) - 30.5;
+  for (const [col, lw] of [['#2c2020', 3], ['#b99a70', 1.5]]) { ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(bA.x, bA.y); ctx.bezierCurveTo(bA.x + f * 1, top, bB.x - f * 1, top, bB.x, bB.y); ctx.stroke(); }
+  for (const L of r.feet) if (!L.far) leg(L, false);
+  // neck, the red cloth, head
+  ctx.strokeStyle = C.coat; ctx.lineWidth = 9.5; ctx.beginPath(); ctx.moveTo(r.cx + f * 3, r.cy - 3); ctx.lineTo(H.x - f * 2, H.y + 2.5); ctx.stroke();
+  const kx = lerp(r.cx + f * 3, H.x - f * 2, 0.45), ky = lerp(r.cy - 3, H.y + 2.5, 0.45);
+  ctx.strokeStyle = C.red; ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(kx - f * 3.5, ky - 4.5); ctx.lineTo(kx + f * 3.5, ky + 4.5); ctx.stroke();
+  ctx.fillStyle = C.red; ctx.beginPath(); ctx.moveTo(kx + f * 3, ky + 3.5); ctx.lineTo(kx + f * 3 + Math.sin(d.flap) * 9 + f * 1, ky + 4 + Math.cos(d.flap) * 9); ctx.lineTo(kx - f * 1 + Math.sin(d.flap * 0.8) * 7, ky + 5 + Math.cos(d.flap * 0.8) * 6); ctx.fill();
+  ctx.fillStyle = C.coat; ctx.beginPath(); ctx.ellipse(H.x, H.y, 6.6, 5.9, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = C.cream; ctx.beginPath(); ctx.ellipse(H.x + f * 6, H.y + 2, 5, 3.3, f * 0.12, 0, TAU); ctx.fill();     // a muzzle gone grey
+  ctx.fillStyle = C.coat; ctx.beginPath(); ctx.ellipse(H.x + f * 3.2, H.y - 1.2, 3.4, 2.6, f * 0.3, 0, TAU); ctx.fill();
+  ctx.fillStyle = C.nose; ctx.beginPath(); ctx.arc(H.x + f * 10.4, H.y + 1, 1.5, 0, TAU); ctx.fill();
+  const bpz = barkPulse(); if (bpz > 0.05) { ctx.fillStyle = '#4a1f22'; ctx.beginPath(); ctx.moveTo(H.x + f * 3, H.y + 3); ctx.lineTo(H.x + f * 10.5, H.y + 3.2); ctx.lineTo(H.x + f * 9, H.y + 3.4 + bpz * 4.2); ctx.fill(); ctx.strokeStyle = C.cream; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(H.x + f * 3, H.y + 3.6); ctx.lineTo(H.x + f * 8.6, H.y + 4.2 + bpz * 4.4); ctx.stroke(); }
+  if (d.blink) { ctx.fillRect(H.x + f * 2 - 1.2, H.y - 1.6, 2.6, 0.8); } else { ctx.beginPath(); ctx.arc(H.x + f * 2.4, H.y - 1.5, 1.05, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,240,210,0.9)'; ctx.fillRect(H.x + f * 2.6, H.y - 2.1, 0.7, 0.7); }
+  ctx.strokeStyle = '#7a6a5c'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(H.x + f * 0.6, H.y - 3.3); ctx.lineTo(H.x + f * 4, H.y - 3.6); ctx.stroke();   // a tired brow
+  ctx.save(); ctx.translate(H.x - f * 3, H.y - 3.5); ctx.rotate(d.ear + f * 0.25); ctx.fillStyle = C.coatD; ctx.beginPath(); ctx.ellipse(0, 5, 3.1, 6.4, 0, 0, TAU); ctx.fill(); ctx.restore();
+  // warm light catching whatever faces the lantern
+  const side = Math.sign(lan.x - d.x) || f, k = lan.flame * clamp(1.4 - Math.abs(lan.x - d.x) / 90, 0, 1);
+  if (k > 0.05) { ctx.strokeStyle = `rgba(255,214,150,${0.55 * k})`; ctx.lineWidth = 1.3; ctx.beginPath(); const ex = side > 0 ? Math.max(r.hx, r.cx) : Math.min(r.hx, r.cx), ey = side * f > 0 ? r.cy : r.hy; ctx.moveTo(ex + side * 8, ey - 7); ctx.quadraticCurveTo(ex + side * 10.5, ey, ex + side * 8, ey + 7); ctx.stroke(); }
+}
+function drawLantern() {
+  const fl = lan.flame, x = lan.x, y = lan.y;
+  ctx.save();
+  if (dog.carry) { ctx.translate(lan.px, lan.py); ctx.rotate(lan.a); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(0, 2.2, 2.2, 0, TAU); ctx.stroke(); ctx.translate(0, 17.5); ctx.scale(0.9, 0.9); }
+  else { ctx.translate(x, y - 0.5); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(2.5, -12.5, 4, Math.PI * 0.9, TAU * 0.98); ctx.stroke(); }
+  ctx.fillStyle = C.iron; ctx.fillRect(-4.6, -12.5, 9.2, 2); ctx.fillRect(-5.2, -1.6, 10.4, 2.2); ctx.fillRect(-1.5, -14.5, 3, 2);
+  ctx.fillStyle = fl > 0 ? `rgba(255,216,140,${0.3 + 0.6 * fl})` : 'rgba(110,122,160,0.5)'; ctx.fillRect(-3.8, -10.6, 7.6, 9.2);
+  ctx.strokeStyle = C.iron; ctx.lineWidth = 0.7; ctx.beginPath(); ctx.moveTo(-3.8, -10.6); ctx.lineTo(-3.8, -1.4); ctx.moveTo(3.8, -10.6); ctx.lineTo(3.8, -1.4); ctx.stroke();
+  if (fl > 0) {
+    const ln = -lan.lean * 3 + Math.sin(time * 11) * 0.3 + Math.sin(time * 37) * lan.lean * 0.9, fh = 2.2 + 5.2 * fl * (1 - lan.lean * 0.3);
+    ctx.fillStyle = '#fff6d2'; ctx.beginPath(); ctx.moveTo(-1.5, -2.6); ctx.quadraticCurveTo(-2 + ln * 0.4, -2.6 - fh * 0.55, ln, -2.6 - fh); ctx.quadraticCurveTo(2 + ln * 0.4, -2.6 - fh * 0.5, 1.5, -2.6); ctx.fill();
+  } else if (lan.out > 1.2) { ctx.strokeStyle = 'rgba(200,210,235,0.5)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -11); ctx.quadraticCurveTo(-4, -17, -1 - (2.4 - lan.out) * 9, -24); ctx.stroke(); }
+  ctx.restore();
+}
+
+const line = (pts, col, w) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); };
+const box = (x, y, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(x, y, w, h); };
+const snowCap = (x0, x1, y, h, seed) => { ctx.fillStyle = '#e4ebf7'; ctx.beginPath(); ctx.moveTo(x0 - 2, y + 2.5); for (let i = 0; i <= 8; i++) ctx.lineTo(lerp(x0, x1, i / 8), y - h * (0.35 + 0.65 * Math.sin(i / 8 * Math.PI)) * (0.7 + rnd(seed + i) * 0.4)); ctx.lineTo(x1 + 2, y + 2.5); ctx.fill(); };
+const TB = '#4b4358', TD = '#332f45', RP = '#a08c6c';
+function sky() {
+  const g = ctx.createLinearGradient(0, 0, 0, VH); g.addColorStop(0, '#141c3c'); g.addColorStop(0.6, '#34457a'); g.addColorStop(1, '#7485b6'); ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+  for (const [par, col, h, gap] of [[0.2, '#33446f', 120, 44], [0.45, '#27355c', 170, 66]]) { const off = cam.x * par, y0 = 0 - cam.y * lerp(1, 0.7, 1 - par) - (1 - par) * 14; ctx.fillStyle = col; for (let i = Math.floor(off / gap) - 2; i < (off + VW) / gap + 2; i++) { const x = i * gap - off + rnd(i + par) * 30, hh = h * (0.7 + rnd(i * 3 + par) * 0.6); ctx.beginPath(); ctx.moveTo(x, y0 - hh); ctx.lineTo(x + hh * 0.19, y0 + 20); ctx.lineTo(x - hh * 0.19, y0 + 20); ctx.fill(); } }
+}
+function scene() {
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // cliff
+  const cg = ctx.createLinearGradient(CLIFF, 0, CLIFF + 160, 0); cg.addColorStop(0, '#454d6c'); cg.addColorStop(1, '#2b3250');
+  ctx.fillStyle = cg; ctx.beginPath(); ctx.moveTo(CLIFF, 10); ctx.lineTo(CLIFF + 3, -70); ctx.lineTo(CLIFF, -140); ctx.lineTo(CLIFF, TOP); ctx.lineTo(XMAX + 400, TOP); ctx.lineTo(XMAX + 400, 200); ctx.lineTo(CLIFF, 200); ctx.fill();
+  for (let i = 0; i < 9; i++) line([[CLIFF + 8 + rnd(i) * 90, -20 - i * 21], [CLIFF + 30 + rnd(i + 5) * 90, -28 - i * 21]], 'rgba(20,26,50,0.5)', 2);
+  snowCap(CLIFF - 3, XMAX + 60, TOP, 5, 3); box(CLIFF + 60, TOP - 1, 400, 5, '#e4ebf7');
+  // lamp post
+  line([[LAMP, TOP], [LAMP, TOP - 74]], '#20202c', 4); line([[LAMP, TOP - 70], [LAMP - 14, TOP - 74]], '#20202c', 2.5);
+  box(LAMP - 20, TOP - 72, 12, 15, S.lit ? '#ffe2a0' : '#59658c'); line([[LAMP - 21, TOP - 72], [LAMP - 7, TOP - 72]], '#20202c', 2.5); line([[LAMP - 21, TOP - 57], [LAMP - 7, TOP - 57]], '#20202c', 2.5);
+  // gantry
+  line([[640, 0], [640, -352]], TD, 7); line([[CLIFF + 26, TOP], [CLIFF + 26, -352]], TD, 7); line([[395, -345], [CLIFF + 40, -345]], TB, 9); line([[640, -300], [600, -343]], TD, 4); line([[CLIFF + 26, -300], [CLIFF - 14, -343]], TD, 4); line([[470, -128], [470, -343]], TD, 5);
+  snowCap(395, CLIFF + 40, -349, 5, 9);
+  // scaffold decks
+  for (const k of DECKS) { for (let x = k.x0 + 7; x < k.x1; x += 42) line([[x, k.y + 5], [x, 4]], 'rgba(38,36,56,0.85)', 4); }
+  DECKS.forEach((k, i) => { box(k.x0, k.y, k.x1 - k.x0, 7, TB); box(k.x0, k.y + 5, k.x1 - k.x0, 3, TD); if (i < 4) snowCap(k.x0 + 1, k.x1 - 1, k.y, 2.5, i * 9); });
+  // the shelf's deep drift
+  ctx.fillStyle = '#e8eef9'; ctx.beginPath(); ctx.moveTo(576, -260); ctx.quadraticCurveTo(584, -262 - 40 * (0.45 + S.heap * 0.55), 604, -262 - 30 * (0.4 + S.heap * 0.6)); ctx.quadraticCurveTo(624, -262 - 12 * S.heap, 641, -262); ctx.lineTo(641, -259); ctx.fill();
+  // frozen ledge the basket catches on
+  if (S.lip) { const y = B0 + LIP; ctx.fillStyle = '#9fc0e4'; ctx.beginPath(); ctx.moveTo(640, y + 1); ctx.lineTo(666, y + 1); ctx.lineTo(658, y + 9); ctx.lineTo(648, y + 13); ctx.lineTo(640, y + 24); ctx.fill(); line([[640, y + 1], [666, y + 1]], '#eaf4ff', 2); for (const [x, l] of [[646, 24], [653, 17], [660, 13]]) line([[x, y + 6], [x, y + 6 + l]], '#b5d2ef', 2); }
+  // bough
+  const bd = S.bough * 9; ctx.strokeStyle = '#1d2a40'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(638, BOUGH.y - 16); ctx.quadraticCurveTo(662, BOUGH.y - 20 + bd * 0.5, 684, BOUGH.y - 12 + bd); ctx.stroke();
+  for (let i = 0; i < 6; i++) { const u = i / 5, x = lerp(642, 684, u), y = BOUGH.y - 17 + bd * u * u; line([[x, y], [x - 5, y + 9]], '#1d2a40', 3); }
+  if (S.bough > 0.05) { ctx.fillStyle = '#eef3fb'; ctx.beginPath(); ctx.moveTo(640, BOUGH.y - 17); ctx.quadraticCurveTo(662, BOUGH.y - 22 - 17 * S.bough, 687, BOUGH.y - 12 + bd); ctx.quadraticCurveTo(662, BOUGH.y - 15 + bd * 0.4, 640, BOUGH.y - 17); ctx.fill(); }
+  if (S.drop) { ctx.fillStyle = '#eef3fb'; ctx.beginPath(); ctx.ellipse(S.drop.x, S.drop.y, 17, 9 + S.drop.vy * 0.02, 0, 0, TAU); ctx.fill(); }
+  // rope swing
+  const ra = dog.mode === 'rope' ? dog.ang : Math.sin(time * 1.3) * 0.02 + S.gust * 0.05, rx = ROPE.x + Math.sin(ra) * ROPE.L, ry = ROPE.y + Math.cos(ra) * ROPE.L; line([[ROPE.x, ROPE.y - 8], [rx, ry]], RP, 2.4); line([[rx - 1, ry - 3], [rx + 1, ry + 3]], '#c7b48f', 5);
+  // hoist rope: basket, over, down round the drum, up, platform
+  const sh = Math.sin(time * 70) * S.shake * 1.6, ropeC = RP; line([[BX + sh, rim() - 30], [BX, -340], [752, -340], [743, -30]], ropeC, 2); line([[777, -30], [768, -340], [PX, -340], [PX + sh, floorP() - 58]], ropeC, 2);
+  for (const x of [BX, 752, 768, PX]) { ctx.fillStyle = '#23222f'; ctx.beginPath(); ctx.arc(x, -338, 6, 0, TAU); ctx.fill(); }
+  // drum with teeth
+  const da = S.s / 22; line([[748, 2], [760, -30], [772, 2]], TD, 5); ctx.fillStyle = '#5a5068'; ctx.beginPath(); ctx.arc(760, -30, 20, 0, TAU); ctx.fill(); for (let i = 0; i < 12; i++) { const a = da + i * TAU / 12; line([[760 + Math.cos(a) * 19, -30 + Math.sin(a) * 19], [760 + Math.cos(a) * 25, -30 + Math.sin(a) * 25]], '#7d7390', 4); } for (let i = 0; i < 3; i++) { const a = da + i * TAU / 6; line([[760 - Math.cos(a) * 17, -30 - Math.sin(a) * 17], [760 + Math.cos(a) * 17, -30 + Math.sin(a) * 17]], TD, 2.5); }
+  // platform
+  const py = floorP(); line([[PX - PW, py], [PX + sh, py - 58], [PX + PW, py]], RP, 2); box(PX - PW, py, PW * 2 + 6, 6, '#6a5c6c'); box(PX - PW, py + 4, PW * 2 + 6, 3, TD);
+  // basket
+  const by = B0 + S.s, bx = BX + sh; line([[bx - BW, by - 20], [bx, by - 50], [bx + BW, by - 20]], RP, 2);
+  if (S.snow > 0.05) { const h = S.snow * 3.3; ctx.fillStyle = '#eef3fb'; ctx.beginPath(); ctx.moveTo(bx - BW + 2, by - 1); ctx.lineTo(bx - BW + 1, by - Math.min(19, h)); ctx.quadraticCurveTo(bx, by - Math.min(19, h) - Math.max(2, (h - 10) * 1.1), bx + BW - 1, by - Math.min(19, h)); ctx.lineTo(bx + BW - 2, by - 1); ctx.fill(); }
+  for (let i = 0; i <= 6; i++) line([[bx - BW + i * BW / 3, by - 20], [bx - BW + 3 + i * (BW - 3) / 3, by]], '#6f5b52', 2); for (const o of [0, -10, -20]) line([[bx - BW, by + o], [bx + BW, by + o]], '#806a5d', 2.4);
+  // floor
+  const gg = ctx.createLinearGradient(0, 0, 0, 90); gg.addColorStop(0, '#dfe7f5'); gg.addColorStop(1, '#8295bd'); ctx.fillStyle = gg; ctx.fillRect(XMIN - 400, 0, CLIFF - XMIN + 402, 260);
+}
+function pinArt() {
+  ctx.lineCap = 'round';
+  // the pin: an iron tongue on a post. Out it hangs clear; in it sits between the teeth
+  const ps = S.pin, jx = dog.pull > 0.5 && S.stuck ? Math.sin(time * 45) * 0.5 : 0; line([[722, 2], [722, -34]], TD, 5); line([[722, -32], [lerp(722, 739, ps) + jx, lerp(-8, -24, ps)]], '#dfe3ee', 5); ctx.fillStyle = '#d8483f'; ctx.beginPath(); ctx.arc(lerp(722, 733, ps) + jx, lerp(-16, -26, ps), 4.4, 0, TAU); ctx.fill();
+  const fr = S.frost; if (fr > 0.02) { ctx.fillStyle = `rgba(190,225,255,${0.25 + 0.35 * fr})`; for (let i = 0; i < 10; i++) { const u = rnd(i * 3.7), x = lerp(722, lerp(722, 739, ps), u) + (rnd(i) - 0.5) * 9, y = lerp(-34, lerp(-8, -24, ps), u) + (rnd(i + 9) - 0.5) * 7; ctx.beginPath(); ctx.arc(x, y, 4.4 * fr * (0.5 + rnd(i + 2) * 0.6), 0, TAU); ctx.fill(); } } else if (Math.random() < 0.05) puffs.push({ x: 726, y: -10, vx: 0, vy: 10, r: 1, life: 0.6, max: 0.6, kind: 'drip' });
+}
+const FL = []; for (let i = 0; i < 240; i++) FL.push({ x: Math.random(), y: Math.random(), s: Math.random() });
+function snowfall(dt) {
+  ctx.lineCap = 'round';
+  for (const p of FL) { const sx = p.x * (VW + 60) - 30, sy = p.y * (VH + 20) - 10, w = windAt(cam.y + sy), vx = 14 + 430 * (w - 0.1), vy = 34 + 26 * p.s + w * 20; p.x += vx * dt / (VW + 60); p.y += vy * dt / (VH + 20); if (p.x > 1) { p.x -= 1; p.y = Math.random(); } if (p.y > 1) { p.y -= 1; p.x = Math.random(); }
+    const l = Math.min(14, Math.hypot(vx, vy) * 0.028), n = Math.hypot(vx, vy); ctx.strokeStyle = `rgba(230,238,255,${0.3 + p.s * 0.35})`; ctx.lineWidth = 0.8 + p.s * 0.7; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - vx / n * l, sy - vy / n * l); ctx.stroke(); }
+}
+function lighting() {
+  const s = dark.height / VH, lights = [[lan.x - cam.x, lan.y - 8 - cam.y, (50 + 110 * lan.flame), lan.flame > 0 ? 0.45 + 0.55 * lan.flame : 0]]; if (S.lit) lights.push([LAMP - 14 - cam.x, TOP - 65 - cam.y, 330 * smooth(S.lit / 1.5), 1]);
+  dctx.setTransform(s, 0, 0, s, 0, 0); dctx.globalCompositeOperation = 'source-over'; dctx.clearRect(0, 0, VW, VH); dctx.fillStyle = 'rgba(10,15,44,0.42)'; dctx.fillRect(0, 0, VW, VH); dctx.globalCompositeOperation = 'destination-out';
+  for (const [x, y, R, k] of lights) if (k > 0 && R > 1) { const g = dctx.createRadialGradient(x, y, 0, x, y, R); g.addColorStop(0, `rgba(0,0,0,${k})`); g.addColorStop(0.5, `rgba(0,0,0,${k * 0.55})`); g.addColorStop(1, 'rgba(0,0,0,0)'); dctx.fillStyle = g; dctx.fillRect(x - R, y - R, R * 2, R * 2); }
+  ctx.drawImage(dark, 0, 0, VW, VH); ctx.globalCompositeOperation = 'lighter';
+  for (const [x, y, R, k] of lights) if (k > 0 && R > 1) { const g = ctx.createRadialGradient(x, y, 0, x, y, R); g.addColorStop(0, `rgba(255,190,110,${0.42 * k})`); g.addColorStop(0.35, `rgba(255,184,106,${0.13 * k})`); g.addColorStop(1, 'rgba(255,184,106,0)'); ctx.fillStyle = g; ctx.fillRect(x - R, y - R, R * 2, R * 2); }
+  ctx.globalCompositeOperation = 'source-over';
+}
+function ui() {
+  ctx.textAlign = 'center'; const nm = { jump: ['jump', 'Space'], hold: ['hold', 'S'], lan: ['light', 'E'], bark: ['bark', 'B'] };
+  for (const b of btns()) { const on = pad.held.has(b.id) || (b.id === 'hold' && pad.hold); ctx.strokeStyle = `rgba(255,255,255,${on ? 0.8 : 0.32})`; ctx.fillStyle = `rgba(255,255,255,${on ? 0.16 : 0.06})`; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill(); ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.font = '600 10px system-ui,sans-serif'; ctx.fillText(nm[b.id][touchUI ? 0 : 1], b.x, b.y + 3.5); }
+  ctx.font = '11px system-ui,sans-serif'; ctx.fillStyle = 'rgba(232,238,252,0.6)'; ctx.fillText('restart', VW - 34, 20);
+  if (pad.stick) { ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.beginPath(); ctx.arc(pad.stick.ox, VH - 60, 26, 0, TAU); ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.arc(clamp(pad.stick.x, pad.stick.ox - 26, pad.stick.ox + 26), VH - 60, 12, 0, TAU); ctx.fill(); }
+  const a = clamp(9 - clock, 0, 1); if (a > 0) { ctx.textAlign = 'left'; ctx.fillStyle = `rgba(238,242,253,${0.85 * a})`; ctx.font = '12px system-ui,sans-serif'; ctx.fillText('Get the flame to the lamp on the cliff.', 14, 22); ctx.fillStyle = `rgba(238,242,253,${0.6 * a})`; ctx.fillText(touchUI ? 'Drag to run. Light: put down or pick up. Hold: grip or dig.' : 'Arrows run. E: put down or pick up the light. Hold S: grip or dig.', 14, 38); }
+  if (S.lit > 2) { const k = clamp(S.lit - 2, 0, 1); ctx.fillStyle = `rgba(8,12,30,${0.5 * k})`; ctx.fillRect(0, 22, VW, 58); ctx.textAlign = 'center'; ctx.fillStyle = `rgba(255,238,205,${k})`; ctx.font = '600 17px system-ui,sans-serif'; ctx.fillText('The lamp is lit', VW / 2, 46); ctx.font = '12px system-ui,sans-serif'; ctx.fillText(`${Math.floor(clock / 60)} min ${Math.floor(clock % 60)} s, light lost ${falls} ${falls === 1 ? 'time' : 'times'}`, VW / 2, 66); }
+  if (fade > 0) { ctx.fillStyle = `rgba(6,9,22,${fade})`; ctx.fillRect(0, 0, VW, VH); }
+}
+function posed() {                                // hanging and hauling turn the whole skeleton
+  const d = dog; rigCache = null; const r = rig(); rigCache = r; ctx.save();
+  if (d.mode === 'rope') { const H = headPos(), tx = ROPE.x + Math.sin(d.ang) * ROPE.L, ty = ROPE.y + Math.cos(d.ang) * ROPE.L; ctx.translate(tx, ty - 4); ctx.rotate(-d.f * 1.15 - d.ang * 0.8 - d.w * 0.12); ctx.translate(-H.mx, -H.my); }
+  if (d.mode === 'haul') { const k = 1 - smooth((d.t - 0.3) / 0.6), px = d.x + d.f * 10, py = d.y - 14; ctx.translate(px, py); ctx.rotate(-d.f * (1.05 * k + Math.sin(d.t * 30) * 0.05 * k)); ctx.translate(-px, -py); }
+  if (!d.carry) drawLantern0(); drawDog(r); if (d.carry) drawLantern(); ctx.restore();
+}
+function drawLantern0() { ctx.save(); ctx.setTransform(SC, 0, 0, SC, 0, 0); ctx.translate(-cam.x, -cam.y); drawLantern(); ctx.restore(); }
+function draw(dt) {
+  ctx.setTransform(SC, 0, 0, SC, 0, 0); sky(); ctx.save(); ctx.translate(-cam.x, -cam.y); scene(); posed(); pinArt();
+  for (const p of puffs) { const a = p.life / p.max; if (p.kind === 'ring') { ctx.strokeStyle = `rgba(235,242,255,${a * 0.45})`; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.stroke(); continue; } ctx.fillStyle = p.kind === 'breath' ? `rgba(235,240,255,${a * 0.28})` : p.kind === 'drip' ? `rgba(170,210,255,${a})` : `rgba(255,255,255,${a})`; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill(); }
+  ctx.restore(); snowfall(dt); lighting(); ui(); rigCache = null;
+}
+save();
+let last = performance.now();
+function frame(now) { const dt = Math.min(0.033, (now - last) / 1000); last = now; if (!pad.bot) update(dt); draw(dt); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+window.__h = { dog, lan, pad, get S() { return S; }, get dead() { return dead; }, get falls() { return falls; }, get clock() { return clock; }, step: update, restart, rim, floorP };
+}
+</script>
+</body>
+</html>
