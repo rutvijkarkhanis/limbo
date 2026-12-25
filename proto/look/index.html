@@ -76,16 +76,16 @@ function wind(x, t, lead = 0) {
 
 // ---------------------------------------------------------------- input
 const keys = new Set(), pad = { axis: 0, jump: false, lan: false, dig: false, stick: null, held: new Set() };
-addEventListener('keydown', e => { if (e.repeat) return; if (/Space|Arrow/.test(e.code)) e.preventDefault(); keys.add(e.code); if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') pad.jump = true; if (e.code === 'KeyE') pad.lan = true; });
+addEventListener('keydown', e => { if (e.repeat) return; if (/Space|Arrow/.test(e.code)) e.preventDefault(); keys.add(e.code); if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') pad.jump = true; if (e.code === 'KeyE') pad.lan = true; if (e.code === 'KeyB' || e.code === 'KeyF') pad.bark = true; audio(); });
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('blur', () => { keys.clear(); pad.held.clear(); pad.stick = null; });
-const btns = () => [{ id: 'jump', x: VW - 46, y: VH - 44, r: 24 }, { id: 'lan', x: VW - 102, y: VH - 32, r: 19 }, { id: 'dig', x: VW - 54, y: VH - 100, r: 19 }];
+const btns = () => [{ id: 'jump', x: VW - 46, y: VH - 44, r: 24 }, { id: 'lan', x: VW - 102, y: VH - 32, r: 19 }, { id: 'dig', x: VW - 54, y: VH - 100, r: 19 }, { id: 'bark', x: VW - 108, y: VH - 80, r: 17 }];
 const toV = e => { const r = cv.getBoundingClientRect(), k = VH / r.height; return [(e.clientX - r.left) * k, (e.clientY - r.top) * k]; };
 const tb = new Map(); let touchUI = matchMedia('(pointer: coarse)').matches;
 cv.addEventListener('pointerdown', e => {
-  e.preventDefault(); if (e.pointerType === 'touch') touchUI = true;
+  e.preventDefault(); audio(); if (e.pointerType === 'touch') touchUI = true;
   const [x, y] = toV(e);
-  for (const b of btns()) if (Math.hypot(x - b.x, y - b.y) < b.r + 9) { pad.held.add(b.id); tb.set(e.pointerId, b.id); if (b.id === 'jump') pad.jump = true; if (b.id === 'lan') pad.lan = true; return; }
+  for (const b of btns()) if (Math.hypot(x - b.x, y - b.y) < b.r + 9) { pad.held.add(b.id); tb.set(e.pointerId, b.id); if (b.id === 'jump') pad.jump = true; if (b.id === 'lan') pad.lan = true; if (b.id === 'bark') pad.bark = true; return; }
   if (!pad.stick) pad.stick = { id: e.pointerId, ox: x, x };
 });
 cv.addEventListener('pointermove', e => { if (pad.stick && e.pointerId === pad.stick.id) pad.stick.x = toV(e)[0]; });
@@ -97,9 +97,50 @@ function poll() {
   pad.axis = a; pad.dig = keys.has('ArrowDown') || keys.has('KeyS') || pad.held.has('dig');
 }
 
+// ---------------------------------------------------------------- sound: wind, and a bark built from a voice and a throat
+let ac = null, windGain = null, windBP = null;
+function noiseBuf(ctxA, secs) { const b = ctxA.createBuffer(1, Math.floor(ctxA.sampleRate * secs), ctxA.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; }
+function audio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  ac = new AC();
+  const n = ac.createBufferSource(); n.buffer = noiseBuf(ac, 3); n.loop = true;
+  windBP = ac.createBiquadFilter(); windBP.type = 'bandpass'; windBP.frequency.value = 320; windBP.Q.value = 0.5;
+  windGain = ac.createGain(); windGain.gain.value = 0.02; n.connect(windBP).connect(windGain).connect(ac.destination); n.start();
+}
+// One "woof": vocal folds (a buzzing tone whose pitch jumps up and falls away), a breath of noise at the
+// front, both pushed through the resonances of a big dog's mouth, with a rasp in the loudness.
+function woof(A, out, t, pitch, loud) {
+  const dur = 0.17, env = A.createGain(), drive = A.createWaveShaper(), mix = A.createGain();
+  const c = new Float32Array(512); for (let i = 0; i < 512; i++) { const x = i / 255.5 - 1; c[i] = Math.tanh(x * 2.6); } drive.curve = c;
+  for (const [type, mul, g] of [['sawtooth', 1, 0.6], ['square', 0.5, 0.25], ['sawtooth', 1.013, 0.35]]) {
+    const o = A.createOscillator(), og = A.createGain(); o.type = type; og.gain.value = g;
+    o.frequency.setValueAtTime(pitch * 0.8 * mul, t); o.frequency.linearRampToValueAtTime(pitch * 1.45 * mul, t + 0.028); o.frequency.exponentialRampToValueAtTime(pitch * 0.62 * mul, t + dur);
+    o.connect(og).connect(mix); o.start(t); o.stop(t + dur + 0.05);
+  }
+  const n = A.createBufferSource(), ng = A.createGain(), nf = A.createBiquadFilter(); n.buffer = noiseBuf(A, 0.25); nf.type = 'bandpass'; nf.frequency.value = 1700; nf.Q.value = 0.6;
+  ng.gain.setValueAtTime(0.9, t); ng.gain.exponentialRampToValueAtTime(0.05, t + 0.07); n.connect(nf).connect(ng).connect(mix); n.start(t); n.stop(t + dur + 0.05);
+  const rasp = A.createOscillator(), rg = A.createGain(), am = A.createGain(); rasp.frequency.value = 62; rg.gain.value = 0.4; am.gain.value = 0.7; rasp.connect(rg).connect(am.gain); rasp.start(t); rasp.stop(t + dur + 0.05);
+  mix.connect(am).connect(drive);
+  for (const [f0, f1, q, g] of [[520, 760, 3.5, 1], [1050, 1350, 5, 0.75], [2300, 2700, 6, 0.3]]) {      // the mouth opens: resonances slide up
+    const f = A.createBiquadFilter(), fg = A.createGain(); f.type = 'bandpass'; f.Q.value = q; fg.gain.value = g;
+    f.frequency.setValueAtTime(f0, t); f.frequency.linearRampToValueAtTime(f1, t + 0.05); f.frequency.linearRampToValueAtTime(f0 * 0.9, t + dur);
+    drive.connect(f).connect(fg).connect(env);
+  }
+  env.gain.setValueAtTime(0.0001, t); env.gain.exponentialRampToValueAtTime(loud, t + 0.012); env.gain.setValueAtTime(loud, t + 0.06); env.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.03);
+  env.connect(out);
+}
+function barkSound(A, dest, t) {
+  const out = A.createGain(); out.gain.value = 0.9; out.connect(dest);
+  const dl = A.createDelay(1), fb = A.createGain(), lp = A.createBiquadFilter(); dl.delayTime.value = 0.31; fb.gain.value = 0.28; lp.type = 'lowpass'; lp.frequency.value = 1100;   // the wood answers
+  out.connect(dl); dl.connect(lp).connect(fb).connect(dl); lp.connect(dest);
+  woof(A, out, t, 215, 0.8); woof(A, out, t + 0.24, 200, 0.6);
+}
+window.__barkSound = barkSound;
+
 // ---------------------------------------------------------------- the dog
 const dog = { x: 330, y: 0, vx: 0, vy: 0, on: true, f: 1, fs: 1, phase: 0, crouch: 0, land: 0, carry: true, digT: 0, digging: 0,
-  ear: 0, earV: 0, tail: 0, tailV: 0, flap: 0, flapV: 0, look: 0, blink: 0, breath: 0, idle: 0, shiver: 0, lean: 0, air: 0 };
+  ear: 0, earV: 0, tail: 0, tailV: 0, flap: 0, flapV: 0, look: 0, blink: 0, breath: 0, idle: 0, shiver: 0, lean: 0, air: 0, barkT: 0, run: 0 };
 const lan = { x: 0, y: 0, a: 0, av: 0, flame: 1, out: 0, px: 0, py: 0, lean: 0 };
 const puffs = [];                       // breath, kicked snow, spindrift
 dog.y = gy(dog.x);
@@ -116,8 +157,9 @@ function update(dt) {
 
   // movement: an old dog. It takes a moment to get going and a moment to stop.
   d.digging = lerp(d.digging, pad.dig && d.on ? 1 : 0, dt * 9);
-  let want = pad.axis * 66 * (1 - d.digging) * (1 - 0.35 * d.lean * (pad.axis > 0 ? 1 : 0));
-  d.vx += clamp(want - d.vx, -420 * dt, 420 * dt);
+  let want = pad.axis * 128 * (1 - d.digging) * (1 - 0.35 * d.lean * (pad.axis > 0 ? 1 : 0));
+  d.vx += clamp(want - d.vx, -380 * dt, 380 * dt);
+  d.run = smooth((Math.abs(d.vx) - 72) / 40);
   if (Math.abs(pad.axis) > 0.1 && d.digging < 0.5) d.f = pad.axis > 0 ? 1 : -1;
   d.fs = lerp(d.fs, d.f, dt * 11);
   const nx = clamp(d.x + d.vx * dt, 60, WORLD - 60);
@@ -126,13 +168,16 @@ function update(dt) {
   if (d.on) {
     if (g - d.y > 9) { d.on = false; d.vy = 0; } else d.y = lerp(d.y, g, dt * 30);
     if (pad.jump && d.digging < 0.3) { d.crouch = 0.09; }
-    if (d.crouch > 0) { d.crouch -= dt; if (d.crouch <= 0) { d.vy = -178; d.on = false; d.air = 0; } }
+    if (d.crouch > 0) { d.crouch -= dt; if (d.crouch <= 0) { d.vy = -236; d.on = false; d.air = 0; } }
   } else {
     d.vy += 560 * dt; d.y += d.vy * dt; d.air += dt;
     if (d.y >= g && d.vy > 0) { d.y = g; d.on = true; d.land = Math.min(1, d.vy / 220); stamp(d.x - 10, 2); stamp(d.x + 10, 2); kick(d.x, g, 8, 0); }
   }
   d.land = Math.max(0, d.land - dt * 4);
-  d.phase += Math.abs(d.vx) * dt / (17 / 0.62);
+  d.phase += Math.abs(d.vx) * dt / (lerp(17, 30, d.run) / lerp(0.62, 0.4, d.run));
+  if (pad.bark && d.barkT <= 0) { d.barkT = 0.5; if (ac) barkSound(ac, ac.destination, ac.currentTime); }
+  if (d.barkT > 0) { const b0 = barkPulse(); d.barkT -= dt; if (barkPulse() > 0.5 && b0 <= 0.5) { const h = headPos(); puffs.push({ x: h.mx, y: h.my, vx: d.f * 30, vy: -6, r: 3, life: 0.7, max: 0.7, kind: 'breath' }, { x: h.mx, y: h.my, vx: 0, vy: 0, r: 6, life: 0.55, max: 0.55, kind: 'ring' }); } }
+  if (windGain) { windGain.gain.value = 0.015 + 0.11 * w; windBP.frequency.value = 260 + 520 * w; }
   d.idle = Math.abs(d.vx) < 4 && d.on ? d.idle + dt : 0;
   d.shiver = lerp(d.shiver, d.idle > 1.5 && exposedDog && w > 0.5 ? 1 : 0, dt * 3);
 
@@ -170,12 +215,12 @@ function update(dt) {
     if (d.carry) { d.carry = false; lan.x = d.x + d.f * 19; }
     else if (Math.abs(d.x - lan.x) < 26) d.carry = true;
   }
-  const h = headPos();
+  const h = hookPos();
   if (d.carry) {
     const pvx = (h.mx - lan.px) / Math.max(dt, 1e-3); const pax = (pvx - (lan.pvx || 0)) / Math.max(dt, 1e-3); lan.pvx = pvx;
-    lan.av += (-34 * Math.sin(lan.a) - 2.6 * lan.av - clamp(pax, -900, 900) * 0.012 * Math.cos(lan.a) + blow * 5.5) * dt; lan.a += lan.av * dt;
+    lan.av += (-46 * Math.sin(lan.a) - 3.4 * lan.av - clamp(pax, -900, 900) * 0.01 * Math.cos(lan.a) + blow * 5.5) * dt; lan.a = clamp(lan.a + lan.av * dt, -0.6, 0.6);
     lan.px = h.mx; lan.py = h.my;
-    lan.x = h.mx - Math.sin(lan.a) * 9; lan.y = h.my + Math.cos(lan.a) * 9 + 6;
+    lan.x = h.mx - Math.sin(lan.a) * 12; lan.y = h.my + Math.cos(lan.a) * 17.5;
   } else { lan.a = lerp(lan.a, 0, dt * 6); lan.y = gy(lan.x); lan.px = lan.x; lan.py = lan.y - 15; }
   const lw = wind(lan.x, time), shel = sheltered(lan.x, lan.y - 9);
   lan.exposed = !shel && lw > 0.4;
@@ -185,13 +230,13 @@ function update(dt) {
 
   // spindrift streaming off the tops of things
   for (const o of OBST) if (Math.random() < wind(o.x, time) * 0.7 - 0.2) puffs.push({ x: o.x + (Math.random() - 0.3) * o.w * 0.6, y: G0[Math.round(o.x / DX)] - o.h + Math.random() * 4, vx: -150 - Math.random() * 80, vy: 28 + Math.random() * 10, r: 3 + Math.random() * 4, life: 0.9, max: 0.9, kind: 'drift' });
-  for (const p of puffs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; if (p.kind === 'snow') p.vy += 300 * dt; else p.r += dt * (p.kind === 'breath' ? 5 : 9); }
+  for (const p of puffs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; if (p.kind === 'snow') p.vy += 300 * dt; else p.r += dt * (p.kind === 'ring' ? 190 : p.kind === 'breath' ? 5 : 9); }
   for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].life <= 0 || (puffs[i].kind === 'snow' && puffs[i].y > gy(puffs[i].x))) puffs.splice(i, 1);
 
   // camera: looks a little ahead, never snaps
   const tx = d.x - VW * 0.42 + d.fs * VW * 0.08, ty = Math.min(gy(d.x), d.y + 30) - 205;
   cam.x = lerp(cam.x, clamp(tx, 0, WORLD - VW), time < 0.2 ? 1 : dt * 2.2); cam.y = lerp(cam.y, ty, time < 0.2 ? 1 : dt * 2);
-  pad.jump = pad.lan = false;
+  pad.jump = pad.lan = pad.bark = false;
 }
 function stamp(x, depth) { const i = Math.round(x / DX); if (i > 0 && i < N && ROCK[i] - G[i] > 3) G[i] += depth; }
 function kick(x, y, n, dir) { for (let k = 0; k < n; k++) puffs.push({ x, y, vx: dir * (30 + Math.random() * 60) + (Math.random() - 0.5) * 40, vy: -40 - Math.random() * 70, r: 0.8 + Math.random() * 1.4, life: 0.8, max: 0.8, kind: 'snow' }); }
@@ -205,38 +250,40 @@ function slump(cx, r) {                 // snow will not stand steeper than it c
 // ---------------------------------------------------------------- the dog's skeleton
 function rig() {
   const d = dog, f = d.f, L = BODY * Math.max(0.35, Math.abs(d.fs));
-  const walk = clamp(Math.abs(d.vx) / 30, 0, 1);
+  const walk = clamp(Math.abs(d.vx) / 30, 0, 1), run = d.run, rock = Math.sin(d.phase * TAU) * run;
   const bob = Math.sin(d.phase * TAU * 2) * 0.9 * walk + Math.sin(time * 1.9) * 0.35 * (1 - walk) + Math.sin(time * 38) * 0.5 * d.shiver;
   const sink = d.land * 5 + (d.crouch > 0 ? 4 : 0);
   const hx = d.x - f * L, cx = d.x + f * L;
-  let hy = (d.on ? gy(hx) : d.y) - LEG + sink + bob + d.lean * 1.5, cy = (d.on ? gy(cx) : d.y) - LEG + sink - bob * 0.6 + d.digging * 7 + d.lean * 2.5;
+  let hy = (d.on ? gy(hx) : d.y) - LEG + sink + bob + d.lean * 1.5 - rock * 3 - run * 1.5, cy = (d.on ? gy(cx) : d.y) - LEG + sink - bob * 0.6 + d.digging * 7 + d.lean * 2.5 + rock * 3 - run * 1.5;
   if (!d.on) { const tilt = clamp(d.vy / 200, -1, 1) * 5; hy -= tilt * 0.6; cy += tilt; }
   const feet = [];
-  const OFF = [0, 0.27, 0.5, 0.77];               // near-hind, near-fore, far-hind, far-fore: a walking gait
+  const OFF = [0, lerp(0.27, 0.46, run), lerp(0.5, 0.1, run), lerp(0.77, 0.56, run)], duty = lerp(0.62, 0.4, run);               // near-hind, near-fore, far-hind, far-fore: a walking gait
   for (let j = 0; j < 4; j++) {
     const fore = j % 2 === 1, far = j >= 2, ax = (fore ? cx - f * 2 : hx + f * 2) + (far ? f * 1.5 : 0), ay = (fore ? cy : hy) + 2;
     let ph = (d.phase + OFF[j]) % 1, fx, fy;
-    const stride = 17 * walk * (j === 0 ? 0.8 : 1);                       // he favours one hind leg
+    const stride = lerp(17, 30, run) * walk * (j === 0 ? 0.8 : 1);                       // he favours one hind leg
     if (!d.on) { const t = clamp(d.air * 3, 0, 1); fx = ax + f * (fore ? 7 : -8) * t; fy = ay + LEG - 3 - t * (fore ? 3 : 1); }
     else if (fore && d.digging > 0.5) { const s = Math.sin(d.digT * 24 + (far ? Math.PI : 0)); fx = cx + f * (9 + s * 6); fy = gy(fx) - (s > 0 ? 4 : 0); }
     else {
-      if (ph < 0.62) { fx = ax + f * stride * (0.5 - ph / 0.62); fy = gy(fx); }
-      else { const u = (ph - 0.62) / 0.38, e = u * u * (3 - 2 * u); fx = ax + f * stride * (-0.5 + e); fy = gy(fx) - Math.sin(u * Math.PI) * 5.5 * walk; }
+      if (ph < duty) { fx = ax + f * stride * (0.5 - ph / duty); fy = gy(fx); }
+      else { const u = (ph - duty) / (1 - duty), e = u * u * (3 - 2 * u); fx = ax + f * stride * (-0.5 + e); fy = gy(fx) - Math.sin(u * Math.PI) * lerp(5.5, 10, run) * walk; }
     }
     // two bones, bent the way a dog's leg bends
     const a = fore ? 9 : 8, b = fore ? 9.5 : 11, dx = fx - ax, dy = fy - ay, dist = clamp(Math.hypot(dx, dy), 3, a + b - 0.2);
     const ca = (a * a + dist * dist - b * b) / (2 * a * dist), ang = Math.atan2(dy, dx) + Math.acos(clamp(ca, -1, 1)) * (fore ? f : -f) * (fore ? 0.55 : 1);
-    feet.push({ ax, ay, kx: ax + Math.cos(ang) * a, ky: ay + Math.sin(ang) * a, fx: ax + dx / Math.hypot(dx, dy) * dist, fy: ay + dy / Math.hypot(dx, dy) * dist, far, fore, plant: ph < 0.62 });
+    feet.push({ ax, ay, kx: ax + Math.cos(ang) * a, ky: ay + Math.sin(ang) * a, fx: ax + dx / Math.hypot(dx, dy) * dist, fy: ay + dy / Math.hypot(dx, dy) * dist, far, fore, plant: ph < duty });
   }
   return { hx, hy, cx, cy, feet, L };
 }
 function headPos() {
   const d = dog, f = d.f, r = rigCache || rig();
-  const drop = d.digging * 9 + d.lean * 5 + (d.carry ? 1.5 : 0) - d.look * 2 + Math.sin(d.phase * TAU * 2 + 1) * 0.8;
-  const nx = r.cx + f * 6, ny = r.cy - 5, x = nx + f * (8 - d.look * 5 * 0), y = ny - 8 + drop;
+  const bp = barkPulse(), drop = d.digging * 9 + d.lean * 5 - bp * 5 - d.look * 2 + Math.sin(d.phase * TAU * 2 + 1) * 0.8;
+  const nx = r.cx + f * 6, ny = r.cy - 5, x = nx + f * (8 + bp * 2.5), y = ny - 8 + drop;
   return { nx, ny, x, y, mx: x + f * 9.5, my: y + 2.5 };
 }
 let rigCache = null;
+function barkPulse() { const u = 1 - dog.barkT / 0.5; return dog.barkT > 0 ? Math.max(0, Math.sin(clamp(u < 0.48 ? u / 0.36 : (u - 0.48) / 0.36, 0, 1) * Math.PI)) * (u < 0.48 ? 1 : 0.75) : 0; }
+function hookPos() { const r = rigCache || rig(), f = dog.f; return { mx: r.cx - f * 5, my: r.cy - 31.5 }; }
 
 // ---------------------------------------------------------------- drawing
 const C = { coat: '#b8673a', coatD: '#8a4a2a', coatL: '#d2874f', cream: '#eadcc6', nose: '#241c20', red: '#c93a3c', iron: '#1e1e28' };
@@ -370,6 +417,10 @@ function drawDog(r) {
   ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 5.5, r.hx + f * 3, r.hy + 5.2);
   ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 2, r.cx + f * 3, r.cy + 3.5); ctx.quadraticCurveTo(r.cx + f * 7, r.cy + 3, r.cx + f * 9, r.cy + 1); ctx.fill();
   if (d.lean > 0.25) { ctx.strokeStyle = C.coatL; ctx.lineWidth = 1; for (let k = 0; k < 5; k++) { const px = lerp(r.hx, r.cx, k / 4), py = lerp(r.hy, r.cy, k / 4) - 8.5; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - 4 * d.lean - Math.sin(time * 30 + k) * 1.2, py - 1.6); ctx.stroke(); } }   // fur lifting in the wind
+  // the keeper's harness: a girth strap, and an ash bow over the shoulders that the lantern hangs from
+  ctx.strokeStyle = '#3a2a26'; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.moveTo(r.cx - f * 3, r.cy - 10); ctx.quadraticCurveTo(r.cx - f * 1, r.cy, r.cx - f * 3.5, r.cy + 9 + br); ctx.stroke();
+  const bA = { x: r.cx - f * 15, y: lerp(r.cy, r.hy, 15 / (2 * r.L)) - 8.6 }, bB = { x: r.cx + f * 5, y: r.cy - 9.4 }, top = Math.min(bA.y, bB.y) - 30.5;
+  for (const [col, lw] of [['#2c2020', 3], ['#b99a70', 1.5]]) { ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(bA.x, bA.y); ctx.bezierCurveTo(bA.x + f * 1, top, bB.x - f * 1, top, bB.x, bB.y); ctx.stroke(); }
   for (const L of r.feet) if (!L.far) leg(L, false);
   // neck, the red cloth, head
   ctx.strokeStyle = C.coat; ctx.lineWidth = 9.5; ctx.beginPath(); ctx.moveTo(r.cx + f * 3, r.cy - 3); ctx.lineTo(H.x - f * 2, H.y + 2.5); ctx.stroke();
@@ -380,6 +431,7 @@ function drawDog(r) {
   ctx.fillStyle = C.cream; ctx.beginPath(); ctx.ellipse(H.x + f * 6, H.y + 2, 5, 3.3, f * 0.12, 0, TAU); ctx.fill();     // a muzzle gone grey
   ctx.fillStyle = C.coat; ctx.beginPath(); ctx.ellipse(H.x + f * 3.2, H.y - 1.2, 3.4, 2.6, f * 0.3, 0, TAU); ctx.fill();
   ctx.fillStyle = C.nose; ctx.beginPath(); ctx.arc(H.x + f * 10.4, H.y + 1, 1.5, 0, TAU); ctx.fill();
+  const bpz = barkPulse(); if (bpz > 0.05) { ctx.fillStyle = '#4a1f22'; ctx.beginPath(); ctx.moveTo(H.x + f * 3, H.y + 3); ctx.lineTo(H.x + f * 10.5, H.y + 3.2); ctx.lineTo(H.x + f * 9, H.y + 3.4 + bpz * 4.2); ctx.fill(); ctx.strokeStyle = C.cream; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(H.x + f * 3, H.y + 3.6); ctx.lineTo(H.x + f * 8.6, H.y + 4.2 + bpz * 4.4); ctx.stroke(); }
   if (d.blink) { ctx.fillRect(H.x + f * 2 - 1.2, H.y - 1.6, 2.6, 0.8); } else { ctx.beginPath(); ctx.arc(H.x + f * 2.4, H.y - 1.5, 1.05, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,240,210,0.9)'; ctx.fillRect(H.x + f * 2.6, H.y - 2.1, 0.7, 0.7); }
   ctx.strokeStyle = '#7a6a5c'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(H.x + f * 0.6, H.y - 3.3); ctx.lineTo(H.x + f * 4, H.y - 3.6); ctx.stroke();   // a tired brow
   ctx.save(); ctx.translate(H.x - f * 3, H.y - 3.5); ctx.rotate(d.ear + f * 0.25); ctx.fillStyle = C.coatD; ctx.beginPath(); ctx.ellipse(0, 5, 3.1, 6.4, 0, 0, TAU); ctx.fill(); ctx.restore();
@@ -390,7 +442,7 @@ function drawDog(r) {
 function drawLantern() {
   const fl = lan.flame, x = lan.x, y = lan.y;
   ctx.save();
-  if (dog.carry) { ctx.translate(lan.px, lan.py); ctx.rotate(lan.a); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(0, 4, 4, Math.PI, TAU); ctx.moveTo(-4, 4); ctx.lineTo(-4, 8); ctx.moveTo(4, 4); ctx.lineTo(4, 8); ctx.stroke(); ctx.translate(0, 19); }
+  if (dog.carry) { ctx.translate(lan.px, lan.py); ctx.rotate(lan.a); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(0, 2.2, 2.2, 0, TAU); ctx.stroke(); ctx.translate(0, 17.5); ctx.scale(0.9, 0.9); }
   else { ctx.translate(x, y - 0.5); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(2.5, -12.5, 4, Math.PI * 0.9, TAU * 0.98); ctx.stroke(); }
   ctx.fillStyle = C.iron; ctx.fillRect(-4.6, -12.5, 9.2, 2); ctx.fillRect(-5.2, -1.6, 10.4, 2.2); ctx.fillRect(-1.5, -14.5, 3, 2);
   ctx.fillStyle = fl > 0 ? `rgba(255,216,140,${0.3 + 0.6 * fl})` : 'rgba(110,122,160,0.5)'; ctx.fillRect(-3.8, -10.6, 7.6, 9.2);
@@ -461,10 +513,10 @@ function ui() {
     const on = pad.held.has(b.id); ctx.strokeStyle = `rgba(255,255,255,${on ? 0.8 : 0.3})`; ctx.fillStyle = `rgba(255,255,255,${on ? 0.14 : 0.05})`; ctx.lineWidth = 1.3;
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill(); ctx.stroke();
     ctx.fillStyle = 'rgba(255,255,255,0.62)'; ctx.font = '600 8px system-ui,sans-serif';
-    ctx.fillText(b.id === 'jump' ? (touchUI ? 'jump' : 'Space') : b.id === 'lan' ? (touchUI ? 'light' : 'E') : (touchUI ? 'dig' : 'hold S'), b.x, b.y + 3);
+    ctx.fillText(b.id === 'jump' ? (touchUI ? 'jump' : 'Space') : b.id === 'lan' ? (touchUI ? 'light' : 'E') : b.id === 'bark' ? (touchUI ? 'bark' : 'B') : (touchUI ? 'dig' : 'hold S'), b.x, b.y + 3);
   }
   ctx.fillStyle = 'rgba(232,238,252,0.55)'; ctx.font = '9px system-ui,sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(touchUI ? 'Drag to walk. Dig a hollow, set the light in it.' : 'Arrows walk, Space jumps, hold S to dig, E sets the light down. Dig a hollow and put the light in it.', 12, 16);
+  ctx.fillText(touchUI ? 'Drag to walk and run. Dig a hollow, unhook the light into it.' : 'Arrows run, Space jumps, B barks, hold S to dig, E unhooks the light. Dig a hollow and put the light in it.', 12, 16);
   if (pad.stick) { ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.arc(pad.stick.ox, VH - 60, 26, 0, TAU); ctx.stroke(); }
 }
 function draw(dt) {
@@ -476,7 +528,7 @@ function draw(dt) {
   if (!dog.carry) drawLantern();
   drawDog(r);
   if (dog.carry) drawLantern();
-  for (const p of puffs) { const a = p.life / p.max; ctx.fillStyle = p.kind === 'breath' ? `rgba(235,240,255,${a * 0.28})` : p.kind === 'drift' ? `rgba(240,244,255,${a * 0.2})` : `rgba(255,255,255,${a})`; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill(); }
+  for (const p of puffs) { const a = p.life / p.max; if (p.kind === 'ring') { ctx.strokeStyle = `rgba(235,242,255,${a * 0.45})`; ctx.lineWidth = 1.2; for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(p.x, p.y, p.r, s > 0 ? -0.55 : Math.PI - 0.55, s > 0 ? 0.55 : Math.PI + 0.55); ctx.stroke(); } continue; } ctx.fillStyle = p.kind === 'breath' ? `rgba(235,240,255,${a * 0.28})` : p.kind === 'drift' ? `rgba(240,244,255,${a * 0.2})` : `rgba(255,255,255,${a})`; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill(); }
   ctx.restore();
   snowfall(dt, 1); lighting(); foreground(); snowfall(dt, 2); ui();
   rigCache = null;
