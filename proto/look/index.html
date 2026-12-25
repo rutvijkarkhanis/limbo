@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Waylight look test</title>
+<meta name="claude:search" content="Waylight look test: an interactive art and animation study for a snowy side-scrolling game. Walk an old dog carrying a lantern through a pine forest at night, watch gusts of wind cross the trees, dig a hollow in the snow and shelter the flame in it. Dark blue winter scene with one warm light.">
+<style>
+html,body{margin:0;height:100%;background:#0b1022;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+{
+// ---------------------------------------------------------------- setup
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const VH = 300, TAU = Math.PI * 2, DX = 3, WORLD = 3000, N = WORLD / DX;
+let VW = 600, SC = 1;
+const dark = document.createElement('canvas'), dctx = dark.getContext('2d');
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = innerWidth, h = Math.min(innerHeight, w * VH / 460);
+  cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.style.marginTop = (innerHeight - h) / 2 + 'px';
+  cv.width = Math.max(1, Math.round(w * dpr)); cv.height = Math.max(1, Math.round(h * dpr));
+  SC = cv.height / VH; VW = cv.width / SC;
+  dark.width = Math.ceil(cv.width / 3); dark.height = Math.ceil(cv.height / 3);
+}
+addEventListener('resize', resize); resize();
+
+const rnd = i => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const noise = x => { const i = Math.floor(x), f = x - i; return lerp(rnd(i), rnd(i + 1), f * f * (3 - 2 * f)); };
+
+// ---------------------------------------------------------------- terrain: a field of snow you can dig
+const G = new Float32Array(N + 1), G0 = new Float32Array(N + 1), ROCK = new Float32Array(N + 1), BLOCK = new Float32Array(N + 1), SHADE = new Float32Array(N + 1);
+for (let i = 0; i <= N; i++) {
+  const x = i * DX;
+  let y = 212 + Math.sin(x * 0.004) * 10 + Math.sin(x * 0.011 + 2) * 5 + noise(x * 0.03) * 3;
+  y -= smooth((x - 1500) / 260) * 34 - smooth((x - 2150) / 300) * 30;        // a long rise, and down again
+  G[i] = G0[i] = y;
+  const slab = smooth((x - 1560) / 50) * (1 - smooth((x - 1790) / 50));       // wind-scoured rock: nothing to dig
+  ROCK[i] = y + lerp(46, 1.5, slab);
+}
+// things that stop the wind: a boulder, and a fallen pine with its root plate standing up
+const OBST = [
+  { kind: 'rock', x: 640, w: 46, h: 44 },
+  { kind: 'roots', x: 1235, w: 15, h: 66 },
+  { kind: 'rock', x: 2360, w: 38, h: 36 },
+];
+const obstTop = (i) => {
+  const x = i * DX; let top = 1e9;
+  for (const o of OBST) { const d = (x - o.x) / o.w; if (Math.abs(d) < 1) top = Math.min(top, G0[Math.round(o.x / DX)] - o.h * Math.sqrt(1 - d * d)); }
+  return top;
+};
+const OT = new Float32Array(N + 1); for (let i = 0; i <= N; i++) OT[i] = obstTop(i);
+const gi = x => clamp(x / DX, 0, N - 1);
+const gy = x => { const f = gi(x), i = Math.floor(f); return lerp(G[i], G[i + 1], f - i); };
+const K = 0.2;                         // how steeply calm air closes in behind a windbreak
+function windShadow() {                // sweep from upwind (right) to downwind (left)
+  let s = 1e9;
+  for (let i = N; i >= 0; i--) { BLOCK[i] = Math.min(G[i], OT[i]); s = Math.min(BLOCK[i], s + K * DX); SHADE[i] = s; }
+}
+const sheltered = (x, y) => { const f = gi(x), i = Math.floor(f); return y > lerp(SHADE[i], SHADE[i + 1], f - i) + 1.5; };
+
+// ---------------------------------------------------------------- wind: a front you can see coming
+const gust = { t0: 4, x0: 0 };
+const FRONT = 300;                                       // px per second
+function wind(x, t, lead = 0) {
+  const arr = gust.t0 + (gust.x0 - x) / FRONT - lead, u = t - arr;
+  const s = u < 0 ? 0 : smooth(u / 0.45) * (1 - smooth((u - 3.3) / 1.2));
+  return 0.1 + 0.9 * s + (noise(x * 0.004 + t * 0.7) - 0.5) * 0.08;
+}
+
+// ---------------------------------------------------------------- input
+const keys = new Set(), pad = { axis: 0, jump: false, lan: false, dig: false, stick: null, held: new Set() };
+addEventListener('keydown', e => { if (e.repeat) return; if (/Space|Arrow/.test(e.code)) e.preventDefault(); keys.add(e.code); if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') pad.jump = true; if (e.code === 'KeyE') pad.lan = true; });
+addEventListener('keyup', e => keys.delete(e.code));
+addEventListener('blur', () => { keys.clear(); pad.held.clear(); pad.stick = null; });
+const btns = () => [{ id: 'jump', x: VW - 46, y: VH - 44, r: 24 }, { id: 'lan', x: VW - 102, y: VH - 32, r: 19 }, { id: 'dig', x: VW - 54, y: VH - 100, r: 19 }];
+const toV = e => { const r = cv.getBoundingClientRect(), k = VH / r.height; return [(e.clientX - r.left) * k, (e.clientY - r.top) * k]; };
+const tb = new Map(); let touchUI = matchMedia('(pointer: coarse)').matches;
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); if (e.pointerType === 'touch') touchUI = true;
+  const [x, y] = toV(e);
+  for (const b of btns()) if (Math.hypot(x - b.x, y - b.y) < b.r + 9) { pad.held.add(b.id); tb.set(e.pointerId, b.id); if (b.id === 'jump') pad.jump = true; if (b.id === 'lan') pad.lan = true; return; }
+  if (!pad.stick) pad.stick = { id: e.pointerId, ox: x, x };
+});
+cv.addEventListener('pointermove', e => { if (pad.stick && e.pointerId === pad.stick.id) pad.stick.x = toV(e)[0]; });
+const up = e => { if (pad.stick && e.pointerId === pad.stick.id) pad.stick = null; const b = tb.get(e.pointerId); if (b) { pad.held.delete(b); tb.delete(e.pointerId); } };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+function poll() {
+  let a = 0; if (keys.has('ArrowLeft') || keys.has('KeyA')) a--; if (keys.has('ArrowRight') || keys.has('KeyD')) a++;
+  if (pad.stick) { const d = pad.stick.x - pad.stick.ox; if (Math.abs(d) > 5) a = clamp(d / 30, -1, 1); }
+  pad.axis = a; pad.dig = keys.has('ArrowDown') || keys.has('KeyS') || pad.held.has('dig');
+}
+
+// ---------------------------------------------------------------- the dog
+const dog = { x: 330, y: 0, vx: 0, vy: 0, on: true, f: 1, fs: 1, phase: 0, crouch: 0, land: 0, carry: true, digT: 0, digging: 0,
+  ear: 0, earV: 0, tail: 0, tailV: 0, flap: 0, flapV: 0, look: 0, blink: 0, breath: 0, idle: 0, shiver: 0, lean: 0, air: 0 };
+const lan = { x: 0, y: 0, a: 0, av: 0, flame: 1, out: 0, px: 0, py: 0, lean: 0 };
+const puffs = [];                       // breath, kicked snow, spindrift
+dog.y = gy(dog.x);
+const BODY = 13, LEG = 17;
+let time = 0, cam = { x: 0, y: 0 };
+
+function update(dt) {
+  time += dt; poll();
+  // a gust every so often, starting well off to the right
+  if (time > gust.t0 + (gust.x0 - (dog.x - 900)) / FRONT + 5.5) { gust.t0 = time + 1.2; gust.x0 = dog.x + 1000; }
+  windShadow();
+  const d = dog, w = wind(d.x, time), exposedDog = !sheltered(d.x, gy(d.x) - 12);
+  d.lean = lerp(d.lean, exposedDog ? Math.max(0, w - 0.2) : 0, dt * 5);
+
+  // movement: an old dog. It takes a moment to get going and a moment to stop.
+  d.digging = lerp(d.digging, pad.dig && d.on ? 1 : 0, dt * 9);
+  let want = pad.axis * 66 * (1 - d.digging) * (1 - 0.35 * d.lean * (pad.axis > 0 ? 1 : 0));
+  d.vx += clamp(want - d.vx, -420 * dt, 420 * dt);
+  if (Math.abs(pad.axis) > 0.1 && d.digging < 0.5) d.f = pad.axis > 0 ? 1 : -1;
+  d.fs = lerp(d.fs, d.f, dt * 11);
+  const nx = clamp(d.x + d.vx * dt, 60, WORLD - 60);
+  if (gy(nx + Math.sign(d.vx) * 6) > d.y - 11 || !d.on) d.x = nx; else d.vx *= 0.5;
+  const g = gy(d.x);
+  if (d.on) {
+    if (g - d.y > 9) { d.on = false; d.vy = 0; } else d.y = lerp(d.y, g, dt * 30);
+    if (pad.jump && d.digging < 0.3) { d.crouch = 0.09; }
+    if (d.crouch > 0) { d.crouch -= dt; if (d.crouch <= 0) { d.vy = -178; d.on = false; d.air = 0; } }
+  } else {
+    d.vy += 560 * dt; d.y += d.vy * dt; d.air += dt;
+    if (d.y >= g && d.vy > 0) { d.y = g; d.on = true; d.land = Math.min(1, d.vy / 220); stamp(d.x - 10, 2); stamp(d.x + 10, 2); kick(d.x, g, 8, 0); }
+  }
+  d.land = Math.max(0, d.land - dt * 4);
+  d.phase += Math.abs(d.vx) * dt / (17 / 0.62);
+  d.idle = Math.abs(d.vx) < 4 && d.on ? d.idle + dt : 0;
+  d.shiver = lerp(d.shiver, d.idle > 1.5 && exposedDog && w > 0.5 ? 1 : 0, dt * 3);
+
+  // digging: snow comes out from under the forepaws and lands behind
+  if (d.digging > 0.6) {
+    d.digT += dt;
+    const cx = d.x + d.f * 15, bx = d.x - d.f * 24; let moved = 0;
+    for (let i = Math.floor((cx - 13) / DX); i <= Math.ceil((cx + 13) / DX); i++) {
+      if (i < 1 || i >= N) continue;
+      const fall = 1 - Math.abs(i * DX - cx) / 13, room = Math.min(ROCK[i], G0[i] + 21) - G[i], dy = Math.min(room, 20 * dt * Math.max(0, fall));
+      if (dy > 0) { G[i] += dy; moved += dy; }
+    }
+    for (let i = Math.floor((bx - 24) / DX); i <= Math.ceil((bx + 24) / DX); i++) if (i > 0 && i < N) G[i] -= moved * Math.max(0, 1 - Math.abs(i * DX - bx) / 24) / 11;
+    if (moved > 0.01 && Math.random() < 0.7) kick(cx - d.f * 4, gy(cx) - 2, 1, -d.f);
+    slump(cx, 60);
+  }
+  // in a gust, loose snow drifts back into anything you have dug
+  const wf = Math.max(0, w - 0.45);
+  if (wf > 0) { const a = Math.max(1, Math.floor((cam.x - 100) / DX)), b = Math.min(N - 1, Math.ceil((cam.x + VW + 100) / DX)); for (let i = a; i <= b; i++) if (G[i] > G0[i] + 0.3 && G[i] > SHADE[i]) G[i] -= Math.min(G[i] - G0[i], wf * 7 * dt); }
+
+  // secondary motion: ears, tail, the red cloth
+  const acc = (d.vx - (d.pvx || 0)) / Math.max(dt, 1e-3); d.pvx = d.vx;
+  const blow = exposedDog ? w : w * 0.15;
+  const spring = (p, v, target, k, c) => { d[v] += ((target - d[p]) * k - d[v] * c) * dt; d[p] += d[v] * dt; };
+  spring('ear', 'earV', -d.f * (blow * 1.5 + d.vx * 0.004) - acc * 0.0006 + (d.on ? 0 : d.vy * 0.004 * d.f), 120, 9);
+  spring('tail', 'tailV', (d.idle > 3 && !exposedDog ? Math.sin(time * 7) * 0.35 : 0) - d.f * blow * 0.5 - d.lean * 0.3, 60, 7);
+  spring('flap', 'flapV', -d.f * (blow * 1.9 + Math.sin(time * 23) * blow * 0.5) - d.vx * 0.006, 150, 8);
+  d.look = lerp(d.look, d.idle > 2.5 ? Math.sin(time * 0.6) * 0.5 + 0.5 : 0, dt * 2);
+  d.blink = (time % 4.3) < 0.12 ? 1 : 0;
+  d.breath += dt * (1 + Math.abs(d.vx) / 50);
+  if (d.breath > 2.3 && !d.carryMouthBusy) { d.breath = 0; const h = headPos(); puffs.push({ x: h.mx, y: h.my - 1, vx: d.f * 6 - blow * 50, vy: -5, r: 2, life: 1.3, max: 1.3, kind: 'breath' }); }
+
+  // the lantern: carried, it swings from his mouth; set down, it sits in the snow (or in a hole)
+  if (pad.lan && d.on) {
+    if (d.carry) { d.carry = false; lan.x = d.x + d.f * 19; }
+    else if (Math.abs(d.x - lan.x) < 26) d.carry = true;
+  }
+  const h = headPos();
+  if (d.carry) {
+    const pvx = (h.mx - lan.px) / Math.max(dt, 1e-3); const pax = (pvx - (lan.pvx || 0)) / Math.max(dt, 1e-3); lan.pvx = pvx;
+    lan.av += (-34 * Math.sin(lan.a) - 2.6 * lan.av - clamp(pax, -900, 900) * 0.012 * Math.cos(lan.a) + blow * 5.5) * dt; lan.a += lan.av * dt;
+    lan.px = h.mx; lan.py = h.my;
+    lan.x = h.mx - Math.sin(lan.a) * 9; lan.y = h.my + Math.cos(lan.a) * 9 + 6;
+  } else { lan.a = lerp(lan.a, 0, dt * 6); lan.y = gy(lan.x); lan.px = lan.x; lan.py = lan.y - 15; }
+  const lw = wind(lan.x, time), shel = sheltered(lan.x, lan.y - 9);
+  lan.exposed = !shel && lw > 0.4;
+  lan.lean = lerp(lan.lean, shel ? lw * 0.12 : lw, dt * 8);
+  if (lan.out > 0) { lan.out -= dt; if (lan.out <= 0) lan.flame = 0.25; }
+  else { lan.flame = clamp(lan.flame + (lan.exposed ? -0.42 * lw : 0.3) * dt, 0, 1); if (lan.flame <= 0) lan.out = 2.4; }
+
+  // spindrift streaming off the tops of things
+  for (const o of OBST) if (Math.random() < wind(o.x, time) * 0.7 - 0.2) puffs.push({ x: o.x + (Math.random() - 0.3) * o.w * 0.6, y: G0[Math.round(o.x / DX)] - o.h + Math.random() * 4, vx: -150 - Math.random() * 80, vy: 28 + Math.random() * 10, r: 3 + Math.random() * 4, life: 0.9, max: 0.9, kind: 'drift' });
+  for (const p of puffs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; if (p.kind === 'snow') p.vy += 300 * dt; else p.r += dt * (p.kind === 'breath' ? 5 : 9); }
+  for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].life <= 0 || (puffs[i].kind === 'snow' && puffs[i].y > gy(puffs[i].x))) puffs.splice(i, 1);
+
+  // camera: looks a little ahead, never snaps
+  const tx = d.x - VW * 0.42 + d.fs * VW * 0.08, ty = Math.min(gy(d.x), d.y + 30) - 205;
+  cam.x = lerp(cam.x, clamp(tx, 0, WORLD - VW), time < 0.2 ? 1 : dt * 2.2); cam.y = lerp(cam.y, ty, time < 0.2 ? 1 : dt * 2);
+  pad.jump = pad.lan = false;
+}
+function stamp(x, depth) { const i = Math.round(x / DX); if (i > 0 && i < N && ROCK[i] - G[i] > 3) G[i] += depth; }
+function kick(x, y, n, dir) { for (let k = 0; k < n; k++) puffs.push({ x, y, vx: dir * (30 + Math.random() * 60) + (Math.random() - 0.5) * 40, vy: -40 - Math.random() * 70, r: 0.8 + Math.random() * 1.4, life: 0.8, max: 0.8, kind: 'snow' }); }
+function slump(cx, r) {                 // snow will not stand steeper than it can hold
+  for (let pass = 0; pass < 6; pass++) for (let i = Math.max(1, Math.floor((cx - r) / DX)); i < Math.min(N - 1, (cx + r) / DX); i++) {
+    const dy = G[i + 1] - G[i], lim = DX * 0.95;
+    if (dy > lim) { const m = (dy - lim) * 0.3; G[i] += m; G[i + 1] -= m; } else if (dy < -lim) { const m = (-dy - lim) * 0.3; G[i] -= m; G[i + 1] += m; }
+  }
+}
+
+// ---------------------------------------------------------------- the dog's skeleton
+function rig() {
+  const d = dog, f = d.f, L = BODY * Math.max(0.35, Math.abs(d.fs));
+  const walk = clamp(Math.abs(d.vx) / 30, 0, 1);
+  const bob = Math.sin(d.phase * TAU * 2) * 0.9 * walk + Math.sin(time * 1.9) * 0.35 * (1 - walk) + Math.sin(time * 38) * 0.5 * d.shiver;
+  const sink = d.land * 5 + (d.crouch > 0 ? 4 : 0);
+  const hx = d.x - f * L, cx = d.x + f * L;
+  let hy = (d.on ? gy(hx) : d.y) - LEG + sink + bob + d.lean * 1.5, cy = (d.on ? gy(cx) : d.y) - LEG + sink - bob * 0.6 + d.digging * 7 + d.lean * 2.5;
+  if (!d.on) { const tilt = clamp(d.vy / 200, -1, 1) * 5; hy -= tilt * 0.6; cy += tilt; }
+  const feet = [];
+  const OFF = [0, 0.27, 0.5, 0.77];               // near-hind, near-fore, far-hind, far-fore: a walking gait
+  for (let j = 0; j < 4; j++) {
+    const fore = j % 2 === 1, far = j >= 2, ax = (fore ? cx - f * 2 : hx + f * 2) + (far ? f * 1.5 : 0), ay = (fore ? cy : hy) + 2;
+    let ph = (d.phase + OFF[j]) % 1, fx, fy;
+    const stride = 17 * walk * (j === 0 ? 0.8 : 1);                       // he favours one hind leg
+    if (!d.on) { const t = clamp(d.air * 3, 0, 1); fx = ax + f * (fore ? 7 : -8) * t; fy = ay + LEG - 3 - t * (fore ? 3 : 1); }
+    else if (fore && d.digging > 0.5) { const s = Math.sin(d.digT * 24 + (far ? Math.PI : 0)); fx = cx + f * (9 + s * 6); fy = gy(fx) - (s > 0 ? 4 : 0); }
+    else {
+      if (ph < 0.62) { fx = ax + f * stride * (0.5 - ph / 0.62); fy = gy(fx); }
+      else { const u = (ph - 0.62) / 0.38, e = u * u * (3 - 2 * u); fx = ax + f * stride * (-0.5 + e); fy = gy(fx) - Math.sin(u * Math.PI) * 5.5 * walk; }
+    }
+    // two bones, bent the way a dog's leg bends
+    const a = fore ? 9 : 8, b = fore ? 9.5 : 11, dx = fx - ax, dy = fy - ay, dist = clamp(Math.hypot(dx, dy), 3, a + b - 0.2);
+    const ca = (a * a + dist * dist - b * b) / (2 * a * dist), ang = Math.atan2(dy, dx) + Math.acos(clamp(ca, -1, 1)) * (fore ? f : -f) * (fore ? 0.55 : 1);
+    feet.push({ ax, ay, kx: ax + Math.cos(ang) * a, ky: ay + Math.sin(ang) * a, fx: ax + dx / Math.hypot(dx, dy) * dist, fy: ay + dy / Math.hypot(dx, dy) * dist, far, fore, plant: ph < 0.62 });
+  }
+  return { hx, hy, cx, cy, feet, L };
+}
+function headPos() {
+  const d = dog, f = d.f, r = rigCache || rig();
+  const drop = d.digging * 9 + d.lean * 5 + (d.carry ? 1.5 : 0) - d.look * 2 + Math.sin(d.phase * TAU * 2 + 1) * 0.8;
+  const nx = r.cx + f * 6, ny = r.cy - 5, x = nx + f * (8 - d.look * 5 * 0), y = ny - 8 + drop;
+  return { nx, ny, x, y, mx: x + f * 9.5, my: y + 2.5 };
+}
+let rigCache = null;
+
+// ---------------------------------------------------------------- drawing
+const C = { coat: '#b8673a', coatD: '#8a4a2a', coatL: '#d2874f', cream: '#eadcc6', nose: '#241c20', red: '#c93a3c', iron: '#1e1e28' };
+
+function spruce(x, by, h, sway, col, snow, seed, detail) {
+  const n = detail ? 8 : 5;
+  ctx.fillStyle = col.trunk; ctx.fillRect(x - h * 0.014 - 1, by - h * 0.3, h * 0.028 + 2, h * 0.3 + 3);
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1), ty = by - h * (0.16 + 0.8 * t), w = h * (0.215 * (1 - t * 0.86)) * (0.9 + rnd(seed + i) * 0.25), th = h * 0.21 * (1 - t * 0.35);
+    const ox = sway * Math.pow(t + 0.15, 1.6) * h * 0.11, sag = (1 - t) * h * 0.035 + Math.abs(sway) * 2;
+    ctx.fillStyle = col.fol; ctx.beginPath();
+    ctx.moveTo(x + ox, ty - th);
+    ctx.quadraticCurveTo(x + ox - w * 0.45, ty - th * 0.45, x + ox - w, ty + sag);
+    ctx.quadraticCurveTo(x + ox - w * 0.5, ty - th * 0.08, x + ox, ty + th * 0.1);
+    ctx.quadraticCurveTo(x + ox + w * 0.5, ty - th * 0.08, x + ox + w, ty + sag);
+    ctx.quadraticCurveTo(x + ox + w * 0.45, ty - th * 0.45, x + ox, ty - th); ctx.fill();
+    if (snow) {                                                             // snow lies on the windward shoulder of each bough
+      ctx.fillStyle = col.snow; ctx.beginPath();
+      ctx.moveTo(x + ox - w * 0.08, ty - th * 0.9);
+      ctx.quadraticCurveTo(x + ox - w * 0.5, ty - th * 0.5, x + ox - w * 0.96, ty + sag - 1);
+      ctx.quadraticCurveTo(x + ox - w * 0.55, ty - th * 0.22, x + ox - w * 0.1, ty - th * 0.38);
+      ctx.quadraticCurveTo(x + ox + w * 0.3, ty - th * 0.3, x + ox + w * 0.62, ty - th * 0.02 + sag * 0.5);
+      ctx.quadraticCurveTo(x + ox + w * 0.25, ty - th * 0.62, x + ox - w * 0.08, ty - th * 0.9); ctx.fill();
+    }
+  }
+}
+const LAYERS = [                         // far to near: colour thins toward the sky the further back it is
+  { par: 0.16, by: 196, h: [70, 120], gap: 34, col: { fol: '#3b4c7c', trunk: '#3b4c7c' }, lead: 0.9, fog: 0.5 },
+  { par: 0.32, by: 208, h: [100, 170], gap: 52, col: { fol: '#2b3a66', trunk: '#263359' }, lead: 0.55, fog: 0.42 },
+  { par: 0.58, by: 222, h: [150, 230], gap: 84, col: { fol: '#1e2c50', trunk: '#1a2542', snow: '#7f93bf' }, lead: 0.25, fog: 0.34, snow: true },
+];
+function backdrop() {
+  const sky = ctx.createLinearGradient(0, 0, 0, VH);
+  sky.addColorStop(0, '#0e1530'); sky.addColorStop(0.5, '#27376a'); sky.addColorStop(0.8, '#6a7bad'); sky.addColorStop(1, '#9aa8cf');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, VW, VH);
+  const mx = VW * 0.74 - cam.x * 0.02, moon = ctx.createRadialGradient(mx, 62, 0, mx, 62, 170);
+  moon.addColorStop(0, 'rgba(214,226,255,0.5)'); moon.addColorStop(0.12, 'rgba(200,214,255,0.22)'); moon.addColorStop(1, 'rgba(200,214,255,0)');
+  ctx.fillStyle = moon; ctx.fillRect(0, 0, VW, VH);
+  for (let b = 0; b < 3; b++) {          // cloud bands sliding over the moon
+    ctx.fillStyle = `rgba(20,28,60,${0.2 - b * 0.04})`; ctx.beginPath(); ctx.moveTo(0, 0);
+    for (let sx = 0; sx <= VW + 20; sx += 20) ctx.lineTo(sx, 40 + b * 26 + noise((sx + cam.x * 0.05) * 0.008 + time * (0.05 + b * 0.02) + b * 9) * 60);
+    ctx.lineTo(VW, 0); ctx.fill();
+  }
+  ctx.fillStyle = '#4a5c90'; ctx.beginPath(); ctx.moveTo(0, VH);      // the far ridge
+  for (let sx = 0; sx <= VW + 10; sx += 10) { const wx = (sx + cam.x * 0.07) * 0.006; ctx.lineTo(sx, 168 - Math.sin(wx) * 22 - Math.sin(wx * 2.7 + 1) * 10 - noise(wx * 6) * 6); }
+  ctx.lineTo(VW, VH); ctx.fill();
+  for (const Ly of LAYERS) {
+    const off = cam.x * Ly.par, first = Math.floor(off / Ly.gap) - 2, yo = -cam.y * Ly.par * 0.4 + (212 - 205) * 0;
+    for (let i = first; i < first + VW / Ly.gap + 5; i++) {
+      const sx = i * Ly.gap - off + rnd(i * 3.1 + Ly.par) * Ly.gap * 0.7, h = lerp(Ly.h[0], Ly.h[1], rnd(i * 1.7 + Ly.par * 5));
+      const w = wind(cam.x + sx, time, Ly.lead);
+      spruce(sx, Ly.by + yo + rnd(i) * 6, h, -(w * 0.9 + Math.sin(time * 2.2 + i) * 0.06 * w), Ly.col, Ly.snow, i * 13, false);
+    }
+    const fog = ctx.createLinearGradient(0, Ly.by - 120, 0, Ly.by + 30);
+    fog.addColorStop(0, 'rgba(140,156,200,0)'); fog.addColorStop(1, `rgba(140,156,200,${Ly.fog})`);
+    ctx.fillStyle = fog; ctx.fillRect(0, Ly.by - 120, VW, 190);
+  }
+}
+const HERO = []; for (let i = 0; i < 40; i++) { const x = 120 + i * 76 + rnd(i * 2.3) * 50; if (Math.abs(x - 640) > 70 && Math.abs(x - 1180) > 150 && !(x > 1520 && x < 1830)) HERO.push({ x, h: 190 + rnd(i * 5.1) * 110, s: i }); }
+function heroTrees() {
+  const col = { fol: '#142238', trunk: '#241c22', snow: '#cfdcf2' };
+  for (const t of HERO) { if (t.x < cam.x - 120 || t.x > cam.x + VW + 120) continue; const w = wind(t.x, time, 0.08); spruce(t.x, G0[Math.round(t.x / DX)] + 6, t.h, -(w * 0.85 + Math.sin(time * 2.6 + t.s) * 0.07 * w), col, true, t.s * 7, true); }
+}
+function obstacles() {
+  for (const o of OBST) {
+    const y = G0[Math.round(o.x / DX)] + 4, x = o.x;
+    if (o.kind === 'rock') {
+      ctx.fillStyle = '#48506f'; ctx.beginPath(); ctx.moveTo(x - o.w, y); ctx.quadraticCurveTo(x - o.w * 0.95, y - o.h * 0.75, x - o.w * 0.35, y - o.h * 0.98); ctx.quadraticCurveTo(x + o.w * 0.3, y - o.h * 1.12, x + o.w * 0.75, y - o.h * 0.6); ctx.quadraticCurveTo(x + o.w * 1.05, y - o.h * 0.2, x + o.w, y); ctx.fill();
+      ctx.fillStyle = '#343b57'; ctx.beginPath(); ctx.moveTo(x - o.w, y); ctx.quadraticCurveTo(x - o.w * 0.95, y - o.h * 0.75, x - o.w * 0.35, y - o.h * 0.98); ctx.quadraticCurveTo(x - o.w * 0.5, y - o.h * 0.4, x - o.w * 0.2, y); ctx.fill();   // the lee side, in shadow
+      ctx.fillStyle = '#eef3fb'; ctx.beginPath(); ctx.moveTo(x - o.w * 0.5, y - o.h * 0.9); ctx.quadraticCurveTo(x + o.w * 0.3, y - o.h * 1.22, x + o.w * 0.8, y - o.h * 0.55); ctx.quadraticCurveTo(x + o.w * 0.3, y - o.h * 0.9, x - o.w * 0.5, y - o.h * 0.9); ctx.fill();
+    } else {                                                                 // fallen pine: trunk lying away downwind, root plate standing
+      ctx.fillStyle = '#2a2026'; ctx.beginPath(); ctx.moveTo(x, y - 30); ctx.lineTo(x - 260, y - 13); ctx.lineTo(x - 262, y + 2); ctx.lineTo(x, y + 2); ctx.fill();
+      ctx.fillStyle = '#3a2c30'; ctx.fillRect(x - 258, y - 15, 254, 4);
+      ctx.fillStyle = '#e9eff9'; ctx.beginPath(); ctx.moveTo(x - 4, y - 31); ctx.lineTo(x - 262, y - 14); ctx.quadraticCurveTo(x - 130, y - 30, x - 4, y - 36); ctx.fill();
+      ctx.strokeStyle = '#2a2026'; ctx.lineCap = 'round';
+      for (let k = 0; k < 9; k++) { const a = -1.75 + k * 0.4 + rnd(k) * 0.2, r = o.h * (0.75 + rnd(k + 4) * 0.35); ctx.lineWidth = 5 - k % 3; ctx.beginPath(); ctx.moveTo(x, y - 28); ctx.quadraticCurveTo(x + Math.cos(a) * r * 0.5 + 6, y - 28 + Math.sin(a) * r * 0.6, x + Math.cos(a) * r * 0.35 + 4, y - 30 + Math.sin(a) * r); ctx.stroke(); }
+      ctx.fillStyle = '#33272a'; ctx.beginPath(); ctx.ellipse(x + 3, y - 32, 13, o.h * 0.52, 0.05, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#e9eff9'; ctx.beginPath(); ctx.ellipse(x + 3, y - 32 - o.h * 0.47, 11, 4, 0, 0, TAU); ctx.fill();
+    }
+  }
+}
+function ground() {
+  const a = Math.max(0, Math.floor(cam.x / DX) - 1), b = Math.min(N, Math.ceil((cam.x + VW) / DX) + 1), bot = cam.y + VH + 4;
+  // bare rock where the wind has scoured the snow away
+  ctx.fillStyle = '#39415c'; ctx.beginPath(); ctx.moveTo(a * DX, bot); for (let i = a; i <= b; i++) ctx.lineTo(i * DX, ROCK[i]); ctx.lineTo(b * DX, bot); ctx.fill();
+  const gr = ctx.createLinearGradient(0, cam.y + 190, 0, bot); gr.addColorStop(0, '#e6edf8'); gr.addColorStop(0.5, '#b4c2df'); gr.addColorStop(1, '#8496be');
+  ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(a * DX, bot); for (let i = a; i <= b; i++) ctx.lineTo(i * DX, G[i]); ctx.lineTo(b * DX, bot); ctx.fill();
+  // hollows hold blue shadow; crests catch the light
+  for (let i = a + 5; i < b - 5; i++) {
+    const hollow = (G[i - 1] + G[i] + G[i + 1]) / 3 - (G[i - 5] + G[i + 5]) / 2;
+    if (hollow > 0.6) { ctx.fillStyle = `rgba(70,92,150,${Math.min(0.5, hollow * 0.07)})`; ctx.fillRect(i * DX - 1.5, G[i], DX, 9); }
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.beginPath();
+  for (let i = a; i <= b; i++) { if (ROCK[i] - G[i] < 2.5) { ctx.moveTo(i * DX, G[i]); continue; } i === a ? ctx.moveTo(i * DX, G[i]) : ctx.lineTo(i * DX, G[i]); } ctx.stroke();
+  // frost glitter inside the lantern's reach
+  const R = 60 + 110 * lan.flame;
+  for (let k = 0; k < 26; k++) { const sx = lan.x + (rnd(k * 9.1 + Math.floor(time * 3 + k) * 0.37) - 0.5) * R * 1.8, sy = gy(sx) + 2 + rnd(k * 3.3) * 22; if (rnd(k + Math.floor(time * 6)) > 0.6) { ctx.fillStyle = 'rgba(255,246,220,0.9)'; ctx.fillRect(sx, sy, 1, 1); } }
+}
+function drawDog(r) {
+  const d = dog, f = d.f, H = headPos();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // a soft shadow thrown away from the light
+  const away = Math.sign(d.x - lan.x) || -f, gyd = gy(d.x), dist = clamp(Math.abs(d.x - lan.x) / 60, 0.3, 2.2);
+  ctx.fillStyle = `rgba(40,56,110,${0.34 * lan.flame})`; ctx.beginPath(); ctx.ellipse(d.x + away * (10 + dist * 16), gyd + 2.5, 20 + dist * 20, 3.2, 0, 0, TAU); ctx.fill();
+  const leg = (L, far) => {
+    ctx.strokeStyle = far ? C.coatD : C.coat; ctx.lineWidth = L.fore ? 4.2 : 4.8; ctx.beginPath(); ctx.moveTo(L.ax, L.ay); ctx.lineTo(L.kx, L.ky); ctx.stroke();
+    ctx.lineWidth = 3.2; ctx.beginPath(); ctx.moveTo(L.kx, L.ky); ctx.lineTo(L.fx, L.fy - 1.4); ctx.stroke();
+    ctx.strokeStyle = far ? '#b9a892' : C.cream; ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(L.fx, L.fy - 1.4); ctx.lineTo(L.fx + f * 2.2, L.fy - 1.2); ctx.stroke();   // white socks
+  };
+  for (const L of r.feet) if (L.far) leg(L, true);
+  // tail: low, as an old dog carries it
+  const tb = { x: r.hx - f * 7, y: r.hy - 3 }, ta = 0.9 + d.tail * f * -1;
+  ctx.strokeStyle = C.coat; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(tb.x, tb.y);
+  ctx.quadraticCurveTo(tb.x - f * 9, tb.y + 1 + d.tail * 3, tb.x - f * (8 + Math.cos(ta) * 6) + d.tail * 5, tb.y + 4 + Math.sin(ta) * 9); ctx.stroke();
+  ctx.strokeStyle = C.cream; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.moveTo(tb.x - f * (8 + Math.cos(ta) * 5) + d.tail * 5, tb.y + 3 + Math.sin(ta) * 8); ctx.lineTo(tb.x - f * (8 + Math.cos(ta) * 6) + d.tail * 5, tb.y + 4 + Math.sin(ta) * 9); ctx.stroke();
+  // body: deep chest, tucked waist, a back that has begun to sway
+  const br = Math.sin(time * 1.9) * 0.5;
+  ctx.fillStyle = C.coat; ctx.beginPath();
+  ctx.moveTo(r.hx - f * 8, r.hy - 1);
+  ctx.quadraticCurveTo(r.hx - f * 7, r.hy - 9, r.hx + f * 2, r.hy - 8.5);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 - 6.5, r.cx - f * 2, r.cy - 10);
+  ctx.quadraticCurveTo(r.cx + f * 9, r.cy - 10, r.cx + f * 9.5, r.cy - 1);
+  ctx.quadraticCurveTo(r.cx + f * 9, r.cy + 9 + br, r.cx - f * 2, r.cy + 9 + br);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 5.5, r.hx + f * 1, r.hy + 5.5);
+  ctx.quadraticCurveTo(r.hx - f * 8, r.hy + 7, r.hx - f * 8, r.hy - 1); ctx.fill();
+  ctx.fillStyle = C.coatD; ctx.beginPath();                               // darker saddle
+  ctx.moveTo(r.hx - f * 5, r.hy - 6.5); ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 - 8.5, r.cx + f * 1, r.cy - 9.6);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 - 1, r.hx - f * 5, r.hy - 6.5); ctx.fill();
+  ctx.fillStyle = C.cream; ctx.beginPath();                               // chest and belly
+  ctx.moveTo(r.cx + f * 9, r.cy + 1); ctx.quadraticCurveTo(r.cx + f * 8, r.cy + 9 + br, r.cx - f * 2, r.cy + 9 + br);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 5.5, r.hx + f * 3, r.hy + 5.2);
+  ctx.quadraticCurveTo((r.hx + r.cx) / 2, (r.hy + r.cy) / 2 + 2, r.cx + f * 3, r.cy + 3.5); ctx.quadraticCurveTo(r.cx + f * 7, r.cy + 3, r.cx + f * 9, r.cy + 1); ctx.fill();
+  if (d.lean > 0.25) { ctx.strokeStyle = C.coatL; ctx.lineWidth = 1; for (let k = 0; k < 5; k++) { const px = lerp(r.hx, r.cx, k / 4), py = lerp(r.hy, r.cy, k / 4) - 8.5; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px - 4 * d.lean - Math.sin(time * 30 + k) * 1.2, py - 1.6); ctx.stroke(); } }   // fur lifting in the wind
+  for (const L of r.feet) if (!L.far) leg(L, false);
+  // neck, the red cloth, head
+  ctx.strokeStyle = C.coat; ctx.lineWidth = 9.5; ctx.beginPath(); ctx.moveTo(r.cx + f * 3, r.cy - 3); ctx.lineTo(H.x - f * 2, H.y + 2.5); ctx.stroke();
+  const kx = lerp(r.cx + f * 3, H.x - f * 2, 0.45), ky = lerp(r.cy - 3, H.y + 2.5, 0.45);
+  ctx.strokeStyle = C.red; ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(kx - f * 3.5, ky - 4.5); ctx.lineTo(kx + f * 3.5, ky + 4.5); ctx.stroke();
+  ctx.fillStyle = C.red; ctx.beginPath(); ctx.moveTo(kx + f * 3, ky + 3.5); ctx.lineTo(kx + f * 3 + Math.sin(d.flap) * 9 + f * 1, ky + 4 + Math.cos(d.flap) * 9); ctx.lineTo(kx - f * 1 + Math.sin(d.flap * 0.8) * 7, ky + 5 + Math.cos(d.flap * 0.8) * 6); ctx.fill();
+  ctx.fillStyle = C.coat; ctx.beginPath(); ctx.ellipse(H.x, H.y, 6.6, 5.9, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = C.cream; ctx.beginPath(); ctx.ellipse(H.x + f * 6, H.y + 2, 5, 3.3, f * 0.12, 0, TAU); ctx.fill();     // a muzzle gone grey
+  ctx.fillStyle = C.coat; ctx.beginPath(); ctx.ellipse(H.x + f * 3.2, H.y - 1.2, 3.4, 2.6, f * 0.3, 0, TAU); ctx.fill();
+  ctx.fillStyle = C.nose; ctx.beginPath(); ctx.arc(H.x + f * 10.4, H.y + 1, 1.5, 0, TAU); ctx.fill();
+  if (d.blink) { ctx.fillRect(H.x + f * 2 - 1.2, H.y - 1.6, 2.6, 0.8); } else { ctx.beginPath(); ctx.arc(H.x + f * 2.4, H.y - 1.5, 1.05, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,240,210,0.9)'; ctx.fillRect(H.x + f * 2.6, H.y - 2.1, 0.7, 0.7); }
+  ctx.strokeStyle = '#7a6a5c'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(H.x + f * 0.6, H.y - 3.3); ctx.lineTo(H.x + f * 4, H.y - 3.6); ctx.stroke();   // a tired brow
+  ctx.save(); ctx.translate(H.x - f * 3, H.y - 3.5); ctx.rotate(d.ear + f * 0.25); ctx.fillStyle = C.coatD; ctx.beginPath(); ctx.ellipse(0, 5, 3.1, 6.4, 0, 0, TAU); ctx.fill(); ctx.restore();
+  // warm light catching whatever faces the lantern
+  const side = Math.sign(lan.x - d.x) || f, k = lan.flame * clamp(1.4 - Math.abs(lan.x - d.x) / 90, 0, 1);
+  if (k > 0.05) { ctx.strokeStyle = `rgba(255,214,150,${0.55 * k})`; ctx.lineWidth = 1.3; ctx.beginPath(); const ex = side > 0 ? Math.max(r.hx, r.cx) : Math.min(r.hx, r.cx), ey = side * f > 0 ? r.cy : r.hy; ctx.moveTo(ex + side * 8, ey - 7); ctx.quadraticCurveTo(ex + side * 10.5, ey, ex + side * 8, ey + 7); ctx.stroke(); }
+}
+function drawLantern() {
+  const fl = lan.flame, x = lan.x, y = lan.y;
+  ctx.save();
+  if (dog.carry) { ctx.translate(lan.px, lan.py); ctx.rotate(lan.a); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(0, 4, 4, Math.PI, TAU); ctx.moveTo(-4, 4); ctx.lineTo(-4, 8); ctx.moveTo(4, 4); ctx.lineTo(4, 8); ctx.stroke(); ctx.translate(0, 19); }
+  else { ctx.translate(x, y - 0.5); ctx.strokeStyle = C.iron; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(2.5, -12.5, 4, Math.PI * 0.9, TAU * 0.98); ctx.stroke(); }
+  ctx.fillStyle = C.iron; ctx.fillRect(-4.6, -12.5, 9.2, 2); ctx.fillRect(-5.2, -1.6, 10.4, 2.2); ctx.fillRect(-1.5, -14.5, 3, 2);
+  ctx.fillStyle = fl > 0 ? `rgba(255,216,140,${0.3 + 0.6 * fl})` : 'rgba(110,122,160,0.5)'; ctx.fillRect(-3.8, -10.6, 7.6, 9.2);
+  ctx.strokeStyle = C.iron; ctx.lineWidth = 0.7; ctx.beginPath(); ctx.moveTo(-3.8, -10.6); ctx.lineTo(-3.8, -1.4); ctx.moveTo(3.8, -10.6); ctx.lineTo(3.8, -1.4); ctx.stroke();
+  if (fl > 0) {
+    const ln = -lan.lean * 3 + Math.sin(time * 11) * 0.3 + Math.sin(time * 37) * lan.lean * 0.9, fh = 2.2 + 5.2 * fl * (1 - lan.lean * 0.3);
+    ctx.fillStyle = '#fff6d2'; ctx.beginPath(); ctx.moveTo(-1.5, -2.6); ctx.quadraticCurveTo(-2 + ln * 0.4, -2.6 - fh * 0.55, ln, -2.6 - fh); ctx.quadraticCurveTo(2 + ln * 0.4, -2.6 - fh * 0.5, 1.5, -2.6); ctx.fill();
+  } else if (lan.out > 1.2) { ctx.strokeStyle = 'rgba(200,210,235,0.5)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -11); ctx.quadraticCurveTo(-4, -17, -1 - (2.4 - lan.out) * 9, -24); ctx.stroke(); }
+  ctx.restore();
+}
+// falling snow: three depths, bent by the wind, stilled in the lee of things, lit when it crosses the light
+const FL = []; for (let i = 0; i < 460; i++) FL.push({ x: Math.random(), y: Math.random(), z: i % 3, s: Math.random() });
+function snowfall(dt, zsel) {
+  const lx = lan.x - cam.x, ly = lan.y - 8 - cam.y, R = 50 + 120 * lan.flame; ctx.lineCap = 'round';
+  for (const p of FL) {
+    if (p.z !== zsel) continue;
+    const z = [0.55, 1, 1.7][p.z], sx = p.x * (VW + 80) - 40, sy = p.y * (VH + 40) - 20, wx = cam.x + sx, wy = cam.y + sy;
+    let w = wind(wx, time, [0.3, 0, -0.05][p.z]), calm = false;
+    if (p.z === 1 && sheltered(wx, wy)) { calm = true; w *= 0.12; }
+    const tu = (noise(wx * 0.02 + time * 0.8 + p.s * 9) - 0.5), vx = (-(16 + 560 * w) + tu * (calm ? 30 : 60)) * z, vy = (30 + 26 * p.s + (calm ? 0 : w * 34) + tu * 20) * z;
+    p.x += vx * dt / (VW + 80); p.y += vy * dt / (VH + 40);
+    if (p.x < 0) { p.x += 1; p.y = Math.random(); } if (p.y > 1) { p.y -= 1; p.x = Math.random(); }
+    if (p.z === 1 && wy > gy(wx)) continue;
+    const dl = Math.hypot(sx - lx, sy - ly), lit = p.z === 1 ? clamp(1 - dl / R, 0, 1) * lan.flame : 0, len = clamp(Math.hypot(vx, vy) * 0.028, 0, 17) * (p.z === 2 ? 1.3 : 1);
+    if (p.z === 2 && p.s > 0.45) continue;
+    const a = [0.4, 0.62, 0.36][p.z] + lit * 0.5;
+    ctx.strokeStyle = lit > 0.05 ? `rgba(255,${236 - lit * 10},${225 - lit * 70},${a})` : `rgba(226,234,252,${a})`;
+    ctx.lineWidth = [0.8, 1.1, 1.9][p.z] * (0.7 + p.s * 0.6);
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - vx / Math.hypot(vx, vy) * (len + 0.4), sy - vy / Math.hypot(vx, vy) * (len + 0.4)); ctx.stroke();
+  }
+}
+function lighting() {
+  const s = dark.height / VH, lx = lan.x - cam.x, ly = lan.y - 8 - cam.y, fk = 1 + Math.sin(time * 13) * 0.02 + Math.sin(time * 29) * 0.015 * (1 + lan.lean), R = (55 + 125 * lan.flame) * fk, k = lan.flame > 0 ? 0.45 + 0.55 * lan.flame : 0;
+  dctx.setTransform(s, 0, 0, s, 0, 0); dctx.globalCompositeOperation = 'source-over'; dctx.clearRect(0, 0, VW, VH);
+  dctx.fillStyle = 'rgba(10,15,44,0.56)'; dctx.fillRect(0, 0, VW, VH);
+  if (k > 0) {
+    dctx.globalCompositeOperation = 'destination-out';
+    const g = dctx.createRadialGradient(lx, ly, 0, lx, ly, R); g.addColorStop(0, `rgba(0,0,0,${k})`); g.addColorStop(0.45, `rgba(0,0,0,${k * 0.62})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+    dctx.fillStyle = g; dctx.beginPath(); dctx.arc(lx, ly, R, 0, TAU); dctx.fill();
+    // light cannot pass through the snow it sits in: a hole throws a bowl of shadow
+    dctx.globalCompositeOperation = 'source-over'; const sg = dctx.createRadialGradient(lx, ly, 0, lx, ly, R); sg.addColorStop(0, 'rgba(10,15,44,0.34)'); sg.addColorStop(0.5, 'rgba(10,15,44,0.2)'); sg.addColorStop(1, 'rgba(10,15,44,0)'); dctx.fillStyle = sg; dctx.beginPath(); dctx.moveTo(lx - R, VH);
+    for (let sx = lx - R; sx <= lx + R; sx += 6) dctx.lineTo(sx, gy(sx + cam.x) - cam.y + 16);
+    dctx.lineTo(lx + R, VH); dctx.fill();
+  }
+  ctx.drawImage(dark, 0, 0, VW, VH);
+  if (k > 0) {
+    ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(lx, ly, 0, lx, ly, R * 0.95); g.addColorStop(0, `rgba(255,196,118,${0.5 * k})`); g.addColorStop(0.3, `rgba(255,186,108,${0.17 * k})`); g.addColorStop(1, 'rgba(255,186,108,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(lx, ly, R * 0.95, 0, TAU); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+}
+function foreground() {                  // dark trunks and a bough close to the lens, sliding past faster than the world
+  const par = 1.7, gap = 520, off = cam.x * par, first = Math.floor(off / gap) - 1;
+  for (let i = first; i < first + VW / gap + 3; i++) {
+    if (rnd(i * 4.4) < 0.35) continue;
+    const sx = i * gap - off + rnd(i * 2.2) * 200, tw = 20 + rnd(i) * 16, w = wind(cam.x + sx, time);
+    ctx.fillStyle = 'rgba(8,11,28,0.9)'; ctx.fillRect(sx, -10, tw, VH + 20);
+    ctx.fillStyle = 'rgba(190,205,235,0.16)'; ctx.fillRect(sx + tw - 3, -10, 3, VH + 20);
+    ctx.save(); ctx.translate(sx + tw * 0.5, 46 + rnd(i * 7) * 50); ctx.rotate(0.18 - w * 0.2 + Math.sin(time * 3 + i) * 0.03 * w);
+    ctx.fillStyle = 'rgba(8,11,28,0.9)'; ctx.beginPath(); ctx.moveTo(0, -5); ctx.quadraticCurveTo(-70, -2, -150, 26); ctx.quadraticCurveTo(-80, 16, 0, 8); ctx.fill();
+    ctx.fillStyle = 'rgba(205,218,244,0.5)'; ctx.beginPath(); ctx.moveTo(-6, -6); ctx.quadraticCurveTo(-70, -5, -146, 23); ctx.quadraticCurveTo(-74, 3, -6, -1); ctx.fill(); ctx.restore();
+  }
+}
+function ui() {
+  ctx.textAlign = 'center'; ctx.lineCap = 'round';
+  for (const b of btns()) {
+    const on = pad.held.has(b.id); ctx.strokeStyle = `rgba(255,255,255,${on ? 0.8 : 0.3})`; ctx.fillStyle = `rgba(255,255,255,${on ? 0.14 : 0.05})`; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.62)'; ctx.font = '600 8px system-ui,sans-serif';
+    ctx.fillText(b.id === 'jump' ? (touchUI ? 'jump' : 'Space') : b.id === 'lan' ? (touchUI ? 'light' : 'E') : (touchUI ? 'dig' : 'hold S'), b.x, b.y + 3);
+  }
+  ctx.fillStyle = 'rgba(232,238,252,0.55)'; ctx.font = '9px system-ui,sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(touchUI ? 'Drag to walk. Dig a hollow, set the light in it.' : 'Arrows walk, Space jumps, hold S to dig, E sets the light down. Dig a hollow and put the light in it.', 12, 16);
+  if (pad.stick) { ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.arc(pad.stick.ox, VH - 60, 26, 0, TAU); ctx.stroke(); }
+}
+function draw(dt) {
+  ctx.setTransform(SC, 0, 0, SC, 0, 0);
+  backdrop(); snowfall(dt, 0);
+  ctx.save(); ctx.translate(-cam.x, -cam.y);
+  heroTrees(); obstacles(); ground();
+  rigCache = null; const r = rig(); rigCache = r;
+  if (!dog.carry) drawLantern();
+  drawDog(r);
+  if (dog.carry) drawLantern();
+  for (const p of puffs) { const a = p.life / p.max; ctx.fillStyle = p.kind === 'breath' ? `rgba(235,240,255,${a * 0.28})` : p.kind === 'drift' ? `rgba(240,244,255,${a * 0.2})` : `rgba(255,255,255,${a})`; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill(); }
+  ctx.restore();
+  snowfall(dt, 1); lighting(); foreground(); snowfall(dt, 2); ui();
+  rigCache = null;
+}
+let last = performance.now();
+function frame(now) { const dt = Math.min(0.033, (now - last) / 1000); last = now; update(dt); draw(dt); requestAnimationFrame(frame); }
+windShadow(); requestAnimationFrame(frame);
+window.__look = { dog, lan, gust, G, keys, pad, wind, sheltered, gy, get time() { return time; } };
+}
+</script>
+</body>
+</html>
