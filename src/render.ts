@@ -1,5 +1,6 @@
 import { Game } from './game';
 import * as L from './level';
+import type { Input } from './input';
 
 const H = 360;
 const TAU = Math.PI * 2;
@@ -13,7 +14,7 @@ const C = {
   rock: '#5a6485', rockDark: '#3f4868',
   coat: '#b9693a', coatDark: '#7d4426', cream: '#eadfcd', nose: '#2a2024',
   iron: '#23232e', glass: '#ffd98f', flame: '#fff3c4', warm: '255,190,110',
-  mitten: '#c8363a', water: '#1d3557',
+  red: '#c8363a', green: '#4fc79a', deer: '#8a7868', deerDark: '#5e5148', water: '#1d3557',
 };
 
 function rand(i: number): number { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }
@@ -27,7 +28,7 @@ export class Renderer {
   private camX = 0; private camY = 0;
   W = 640; scale = 1;
 
-  constructor(private ctx: CanvasRenderingContext2D) {
+  constructor(private ctx: CanvasRenderingContext2D, private input: Input) {
     this.dark = document.createElement('canvas');
     this.dctx = this.dark.getContext('2d')!;
     for (let i = 0; i < 170; i++) this.flakes.push({ x: Math.random(), y: Math.random(), z: 0.4 + Math.random() * 0.6, r: 0.6 + Math.random() * 1.5 });
@@ -44,8 +45,8 @@ export class Renderer {
 
     // --- camera
     let tx = d.x - W * 0.38, ty = g.ground(d.x) - 250;
-    if (g.mode === 'ending' || g.mode === 'card') { tx = L.LAMP_X - W * 0.6; ty = g.ground(L.LAMP_X) - 262; }
-    if (g.mode === 'title' || g.mode === 'wake') { tx = L.START_X - W * 0.45; }
+    if (g.mode === 'ending' || g.mode === 'card') { tx = g.lv.lampX - W * 0.6; ty = g.ground(g.lv.lampX) - 262; }
+    if (g.lv.prologue && (g.mode === 'title' || g.mode === 'wake')) { tx = g.lv.startX - W * 0.45; }
     const k = g.time < 0.1 ? 1 : Math.min(1, dt * 2.5);
     this.camX += (tx - this.camX) * k; this.camY += (ty - this.camY) * k;
     const cx = this.camX, cy = this.camY;
@@ -60,8 +61,10 @@ export class Renderer {
     this.memory(g);
     this.snowGround(g, cx, W);
     this.lampPost(g, true);
+    this.deer(g);
     this.lanternSprite(g);
     this.dogSprite(g);
+    this.driftSnow(g);
     this.puffsAndBark(g);
     ctx.restore();
 
@@ -133,16 +136,16 @@ export class Renderer {
   }
 
   private backPines(cx: number, W: number, g: Game) {
-    const sp = 120, first = Math.floor(cx / sp) - 1;
+    const sp = 120, first = Math.floor(cx / sp) - 1, open = g.lv.id === 'meadow';
     for (let i = first; i < first + W / sp + 3; i++) {
-      if (rand(i + 7) < 0.3) continue;
+      if (rand(i + 7) < (open ? 0.8 : 0.3)) continue;
       const x = i * sp + rand(i) * 70;
-      if (Math.abs(x - L.LAMP_X) < 150 || x < 300) continue;
-      this.pine(x, L.baseGround(x) + 6, 110 + rand(i + 3) * 70);
+      if (Math.abs(x - g.lv.lampX) < 190 || x < 300 || g.lv.water.some(w => x > w.a - 30 && x < w.b + 30)) continue;
+      this.pine(x, L.baseGround(g.lv, x) + 6, 110 + rand(i + 3) * 70);
     }
     for (const b of g.boughs) {
       const load = b.dumped ? 0 : b.dumpIn >= 0 ? 1 + Math.sin(g.time * 60) * 0.05 : 1;
-      this.pine(b.x + 6, L.baseGround(b.x) + 6, 190, load);
+      this.pine(b.x + 6, b.by + 6, 190, load);
     }
   }
 
@@ -150,25 +153,11 @@ export class Renderer {
 
   private scenery(g: Game, cx: number, W: number) {
     const ctx = this.ctx;
-    // the stone on the hill, with its burnt-out candle jar
-    const gy = L.baseGround(L.GRAVE_X);
-    ctx.fillStyle = C.rockDark;
-    ctx.beginPath(); ctx.moveTo(L.GRAVE_X - 9, gy + 4); ctx.lineTo(L.GRAVE_X - 9, gy - 20);
-    ctx.quadraticCurveTo(L.GRAVE_X, gy - 32, L.GRAVE_X + 9, gy - 20); ctx.lineTo(L.GRAVE_X + 9, gy + 4); ctx.fill();
-    ctx.fillStyle = C.pineSnow; ctx.beginPath(); ctx.ellipse(L.GRAVE_X, gy - 26, 8, 3.5, 0, Math.PI, TAU); ctx.fill();
-    ctx.fillStyle = 'rgba(200,215,240,0.7)'; ctx.fillRect(L.GRAVE_X + 13, gy - 6, 5, 7);
-    // the overturned sled
-    const sy = L.baseGround(L.SLED_X);
-    ctx.save(); ctx.translate(L.SLED_X, sy - 4); ctx.rotate(2.5);
-    ctx.fillStyle = '#7a4a34'; ctx.fillRect(-20, -3, 40, 5);
-    ctx.strokeStyle = '#4a2e24'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-22, 8); ctx.lineTo(18, 8); ctx.quadraticCurveTo(26, 8, 26, 0); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-14, 2); ctx.lineTo(-14, 8); ctx.moveTo(12, 2); ctx.lineTo(12, 8); ctx.stroke();
-    ctx.restore();
-
-    for (const w of L.WINDBREAKS) {
+    if (g.lv.prologue) this.prologueProps(g);
+    this.fences(g);
+    for (const w of g.lv.windbreaks) {
       if (w.x < cx - 80 || w.x > cx + W + 80) continue;
-      const y = L.baseGround(w.x) + 3, x = w.x;
+      const y = L.baseGround(g.lv, w.x) + 3, x = w.x;
       if (w.kind === 'rock') {
         ctx.fillStyle = C.rock;
         ctx.beginPath(); ctx.moveTo(x - w.h * 1.0, y); ctx.lineTo(x - w.h * 0.7, y - w.h * 0.8); ctx.lineTo(x - w.h * 0.1, y - w.h);
@@ -191,11 +180,94 @@ export class Renderer {
         ctx.fillStyle = C.snowEdge; ctx.beginPath(); ctx.ellipse(x - 3, y - w.h, 19, 4, 0, 0, TAU); ctx.fill();
       }
     }
-    for (const [a, b] of L.WATER) {
-      ctx.fillStyle = C.water; ctx.fillRect(a - 2, 278, b - a + 4, 30);
+    for (const w of g.lv.water) {
+      ctx.fillStyle = C.water; ctx.fillRect(w.a - 3, w.y - 4, w.b - w.a + 6, 30);
       ctx.fillStyle = 'rgba(190,215,245,0.5)';
-      const s = Math.sin(g.time * 1.5) * 3;
-      ctx.fillRect(a + 6 + s, 281, 10, 1.2); ctx.fillRect(a + 22 - s, 285, 12, 1.2);
+      const sh = Math.sin(g.time * 1.5) * 3;
+      ctx.fillRect(w.a + 6 + sh, w.y - 1, 10, 1.2); ctx.fillRect(w.a + 22 - sh, w.y + 3, 12, 1.2);
+    }
+  }
+
+  private prologueProps(g: Game) {
+    const ctx = this.ctx, GX = 62, SX = 110;
+    // the stone on the hill: a piece of green glass set in it, a candle jar at its foot
+    const gy = L.baseGround(g.lv, GX);
+    ctx.fillStyle = C.rockDark;
+    ctx.beginPath(); ctx.moveTo(GX - 9, gy + 4); ctx.lineTo(GX - 9, gy - 20);
+    ctx.quadraticCurveTo(GX, gy - 32, GX + 9, gy - 20); ctx.lineTo(GX + 9, gy + 4); ctx.fill();
+    ctx.fillStyle = C.green; ctx.beginPath(); ctx.arc(GX, gy - 17, 2.6, 0, TAU); ctx.fill();
+    ctx.fillStyle = C.pineSnow; ctx.beginPath(); ctx.ellipse(GX, gy - 26, 8, 3.5, 0, Math.PI, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(200,215,240,0.7)'; ctx.fillRect(GX + 13, gy - 6, 5, 7);
+    // the overturned sled
+    const sy = L.baseGround(g.lv, SX);
+    ctx.save(); ctx.translate(SX, sy - 4); ctx.rotate(2.5);
+    ctx.fillStyle = '#7a4a34'; ctx.fillRect(-20, -3, 40, 5);
+    ctx.strokeStyle = '#4a2e24'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-22, 8); ctx.lineTo(18, 8); ctx.quadraticCurveTo(26, 8, 26, 0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-14, 2); ctx.lineTo(-14, 8); ctx.moveTo(12, 2); ctx.lineTo(12, 8); ctx.stroke();
+    ctx.restore();
+  }
+
+  private fences(g: Game) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = C.trunk; ctx.lineCap = 'round';
+    for (const x of g.lv.fences) {
+      const y = L.baseGround(g.lv, x);
+      ctx.lineWidth = 3.5;
+      for (const dx of [-22, 0, 22]) { ctx.beginPath(); ctx.moveTo(x + dx, y + 3); ctx.lineTo(x + dx, y - 26); ctx.stroke(); }
+      ctx.lineWidth = 2.2;
+      for (const dy of [-21, -11]) { ctx.beginPath(); ctx.moveTo(x - 26, y + dy); ctx.lineTo(x + 26, y + dy + 1.5); ctx.stroke(); }
+      ctx.fillStyle = C.snowEdge; for (const dx of [-22, 0, 22]) { ctx.beginPath(); ctx.ellipse(x + dx, y - 27, 3, 1.8, 0, 0, TAU); ctx.fill(); }
+    }
+  }
+
+  private deer(g: Game) {
+    const ctx = this.ctx;
+    for (const h of g.herds) {
+      const run = h.tx !== h.x;
+      for (let i = 0; i < h.n; i++) {
+        const ox = (i - (h.n - 1) / 2) * 19 + (rand(i + 3) - 0.5) * 6, sc = 0.9 + rand(i + 11) * 0.25;
+        const x = h.x + ox, y = g.ground(x) + 1, ph = h.phase + i * 1.7;
+        ctx.save(); ctx.translate(x, y - (run ? Math.abs(Math.sin(ph)) * 5 : 0)); ctx.scale(h.dir * sc, sc);
+        ctx.strokeStyle = C.deerDark; ctx.lineWidth = 2; ctx.lineCap = 'round';
+        for (const [lx, k] of [[-8, 0], [-5, 2], [6, 1], [9, 3]]) {
+          const sw = run ? Math.sin(ph + k * 1.5) * 7 : 0;
+          ctx.beginPath(); ctx.moveTo(lx, -15); ctx.lineTo(lx + sw, 0); ctx.stroke();
+        }
+        ctx.fillStyle = C.deer; ctx.beginPath(); ctx.ellipse(0, -19, 12, 6, 0, 0, TAU); ctx.fill();
+        ctx.fillStyle = C.cream; ctx.beginPath(); ctx.ellipse(-11, -20, 2.5, 3, 0, 0, TAU); ctx.fill();          // tail
+        const down = !run && rand(i + 20 + Math.floor(g.time / 5 + i)) < 0.35;                                    // some graze
+        const hx = 14, hy = down ? -12 : -31;
+        ctx.strokeStyle = C.deer; ctx.lineWidth = 4.5; ctx.beginPath(); ctx.moveTo(9, -21); ctx.lineTo(hx - 1, hy + 2); ctx.stroke();
+        ctx.fillStyle = C.deer; ctx.beginPath(); ctx.ellipse(hx + 2, hy, 5, 3, 0.2, 0, TAU); ctx.fill();
+        ctx.fillStyle = C.deerDark; ctx.beginPath(); ctx.ellipse(hx - 2, hy - 3.5, 1.6, 3.4, -0.5, 0, TAU); ctx.fill();
+        if (i % 3 === 0) {                                                                                         // a stag or two
+          ctx.strokeStyle = C.cream; ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.moveTo(hx, hy - 3); ctx.lineTo(hx - 3, hy - 13); ctx.lineTo(hx + 2, hy - 17);
+          ctx.moveTo(hx - 3, hy - 13); ctx.lineTo(hx - 8, hy - 16); ctx.moveTo(hx - 1.5, hy - 8); ctx.lineTo(hx + 4, hy - 11); ctx.stroke();
+        }
+        ctx.fillStyle = C.snowEdge; ctx.globalAlpha = run ? 0 : 0.8;                                               // snow on their backs
+        ctx.beginPath(); ctx.ellipse(-1, -24, 9, 1.8, 0, 0, TAU); ctx.fill(); ctx.globalAlpha = 1;
+        ctx.restore();
+      }
+    }
+  }
+
+  /** Deep snow, heaped over the dog's legs; hoof-pocked where deer have been through. */
+  private driftSnow(g: Game) {
+    const ctx = this.ctx;
+    for (const d of g.drifts) {
+      ctx.fillStyle = 'rgba(120,140,185,0.45)';
+      for (let x = d.a + 6; x < Math.min(d.tr, d.b); x += 9) { ctx.beginPath(); ctx.ellipse(x + rand(x) * 5, g.ground(x) + 3 + rand(x + 1) * 5, 2, 1.1, 0, 0, TAU); ctx.fill(); }
+      const from = Math.max(d.a, d.tr); if (from >= d.b) continue;
+      const gr = ctx.createLinearGradient(0, g.ground(from) - 14, 0, g.ground(from) + 6);
+      gr.addColorStop(0, C.snowEdge); gr.addColorStop(1, C.snowTop);
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(from, g.ground(from) + 4);
+      for (let x = from; x <= d.b; x += 6) {
+        const edge = Math.min(1, (x - from) / 14, (d.b - x) / 14);
+        ctx.lineTo(x, g.ground(x) - edge * (9 + Math.sin(x * 0.11) * 2.5 + Math.sin(x * 0.37) * 1.5));
+      }
+      ctx.lineTo(d.b, g.ground(d.b) + 4); ctx.fill();
     }
   }
 
@@ -212,11 +284,11 @@ export class Renderer {
     pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
     // soft blue shadows in the lee of things
     ctx.fillStyle = 'rgba(110,135,185,0.28)';
-    for (const w of L.WINDBREAKS) { const y = L.baseGround(w.x - w.h); ctx.beginPath(); ctx.ellipse(w.x - w.h * 0.9, y + 5, w.h * 1.1, 4, 0, 0, TAU); ctx.fill(); }
+    for (const w of g.lv.windbreaks) { const y = L.baseGround(g.lv, w.x - w.h); ctx.beginPath(); ctx.ellipse(w.x - w.h * 0.9, y + 5, w.h * 1.1, 4, 0, 0, TAU); ctx.fill(); }
   }
 
   private lampPost(g: Game, front: boolean) {
-    const ctx = this.ctx, x = L.LAMP_X, y = L.baseGround(x);
+    const ctx = this.ctx, x = g.lv.lampX, y = L.baseGround(g.lv, x);
     if (!front) {
       ctx.fillStyle = C.iron; ctx.fillRect(x - 2.5, y - 92, 5, 96);
       ctx.fillRect(x - 9, y - 96, 18, 4);
@@ -227,23 +299,41 @@ export class Renderer {
       ctx.fillStyle = C.pineSnow; ctx.beginPath(); ctx.ellipse(x, y - 126, 9, 3, 0, Math.PI, TAU); ctx.fill();
       return;
     }
-    // the red mitten, hung on a nail
-    ctx.fillStyle = C.mitten;
-    ctx.beginPath(); ctx.ellipse(x + 5, y - 26, 4.2, 6, 0.15, 0, TAU); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(x + 9.5, y - 27, 2, 3.2, 0.6, 0, TAU); ctx.fill();
-    ctx.fillStyle = C.cream; ctx.fillRect(x + 1.5, y - 34, 7, 3);
+    if (g.lv.id === 'pines') {            // a red mitten, hung on a nail
+      ctx.fillStyle = C.red;
+      ctx.beginPath(); ctx.ellipse(x + 5, y - 26, 4.2, 6, 0.15, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x + 9.5, y - 27, 2, 3.2, 0.6, 0, TAU); ctx.fill();
+      ctx.fillStyle = C.cream; ctx.fillRect(x + 1.5, y - 34, 7, 3);
+    } else if (g.lv.id === 'meadow') {    // a snow-angel, and a little snow-dog beside it, half blown away
+      const ax = x - 150, ay = L.baseGround(g.lv, ax);
+      ctx.fillStyle = 'rgba(120,140,190,0.5)';
+      ctx.beginPath(); ctx.ellipse(ax, ay + 7, 5, 2.2, 0, 0, TAU); ctx.fill();                 // head
+      ctx.beginPath(); ctx.ellipse(ax + 16, ay + 8, 10, 2.6, 0, 0, TAU); ctx.fill();           // body
+      ctx.beginPath(); ctx.ellipse(ax + 12, ay + 5, 9, 2, -0.25, 0, TAU); ctx.fill();          // wings
+      ctx.beginPath(); ctx.ellipse(ax + 12, ay + 11, 9, 2, 0.25, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(ax + 30, ay + 6, 7, 1.8, -0.2, 0, TAU); ctx.fill();         // skirt
+      ctx.beginPath(); ctx.ellipse(ax + 30, ay + 10, 7, 1.8, 0.2, 0, TAU); ctx.fill();
+      const sx = x - 104, sy = L.baseGround(g.lv, sx) + 1;
+      ctx.fillStyle = C.snowEdge;
+      ctx.beginPath(); ctx.ellipse(sx, sy - 5, 9, 5.5, 0, 0, TAU); ctx.fill();                 // snow-dog body
+      ctx.beginPath(); ctx.arc(sx + 9, sy - 11, 4.5, 0, TAU); ctx.fill();                      // head
+      ctx.beginPath(); ctx.ellipse(sx - 9, sy - 3, 4, 2, 0.5, 0, TAU); ctx.fill();             // slumped tail end
+      ctx.fillStyle = C.trunk; ctx.fillRect(sx + 6, sy - 17, 1.4, 4);                          // one twig ear; the other is gone
+      ctx.beginPath(); ctx.arc(sx + 12.5, sy - 11, 1, 0, TAU); ctx.fill();                     // pebble nose
+    }
   }
 
   /** The shadow-memory: an old man lighting the lamp, a puppy at his feet. */
   private memory(g: Game) {
     const a = g.memoryAlpha(); if (a <= 0) return;
-    const ctx = this.ctx, x = L.LAMP_X - 150, y = L.baseGround(L.LAMP_X) - 6;
+    const ctx = this.ctx, x = g.lv.lampX - 150, y = L.baseGround(g.lv, g.lv.lampX) - 6;
     const sway = Math.sin(g.time * 0.8) * 2;
     ctx.save(); ctx.translate(x + sway, y); ctx.scale(2.1, 2.1);
     const disc = ctx.createRadialGradient(10, -45, 5, 10, -45, 95);
     disc.addColorStop(0, `rgba(${C.warm},${0.34 * a})`); disc.addColorStop(1, `rgba(${C.warm},0)`);
     ctx.fillStyle = disc; ctx.fillRect(-100, -150, 220, 190);
     ctx.fillStyle = `rgba(38,44,84,${0.6 * a})`; ctx.strokeStyle = ctx.fillStyle; ctx.lineCap = 'round';
+    if (g.lv.id === 'pines') {
     // man: long coat, stooped, arm raised with a taper
     ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-7, -50); ctx.quadraticCurveTo(0, -60, 8, -50); ctx.lineTo(13, 0); ctx.fill();
     ctx.beginPath(); ctx.arc(3, -64, 7.5, 0, TAU); ctx.fill();
@@ -261,6 +351,25 @@ export class Renderer {
     ctx.beginPath(); ctx.ellipse(-24, -21, 3, 5, -0.6, 0, TAU); ctx.fill();
     ctx.fillRect(-36, -4, 3.5, 5); ctx.fillRect(-26, -4, 3.5, 5);
     ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(-39, -10); ctx.lineTo(-45 + wag * 3, -18); ctx.stroke();
+    } else if (g.lv.id === 'meadow') {
+    // old man kneeling, arms held out
+    ctx.beginPath(); ctx.moveTo(22, 0); ctx.lineTo(24, -30); ctx.quadraticCurveTo(31, -40, 38, -30); ctx.lineTo(44, 0); ctx.fill();
+    ctx.beginPath(); ctx.arc(29, -44, 7, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(29, -50, 10.5, 2.8, 0.1, 0, TAU); ctx.fill(); ctx.fillRect(24, -58, 10, 8);
+    ctx.lineWidth = 4.5; ctx.beginPath(); ctx.moveTo(26, -30); ctx.lineTo(8, -24 + Math.sin(g.time * 2) * 1.5); ctx.moveTo(27, -26); ctx.lineTo(10, -16); ctx.stroke();
+    // the dog, standing very still
+    ctx.beginPath(); ctx.ellipse(-36, -16, 17, 8, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(-16, -24, 7, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-21, -22, 3, 6, 0.4, 0, TAU); ctx.fill();
+    ctx.fillRect(-50, -10, 4, 10); ctx.fillRect(-44, -10, 4, 10); ctx.fillRect(-29, -10, 4, 10); ctx.fillRect(-23, -10, 4, 10);
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-52, -18); ctx.lineTo(-60, -10); ctx.stroke();
+    // a very small child, one fist in his fur, one foot off the ground
+    const wob = Math.sin(g.time * 3) * 1.5;
+    ctx.beginPath(); ctx.ellipse(-6 + wob * 0.4, -11, 4.5, 6.5, 0.1, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(-5 + wob, -21, 4.6, 0, TAU); ctx.fill();
+    ctx.lineWidth = 2.6; ctx.beginPath(); ctx.moveTo(-8, -14); ctx.lineTo(-20, -17); ctx.moveTo(-3, -13); ctx.lineTo(4 + wob, -15); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-8, -5); ctx.lineTo(-9, 0); ctx.moveTo(-4, -5); ctx.lineTo(0 + wob, -2.5); ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -287,7 +396,7 @@ export class Renderer {
     const ctx = this.ctx, d = g.dog;
     const lie = d.lying, walk = d.moving && d.onGround ? 1 : 0;
     const shake = d.shake > 0 ? Math.sin(g.time * 55) * 1.5 : 0;
-    ctx.save(); ctx.translate(d.x + shake, d.y); ctx.scale(d.dir, 1);
+    ctx.save(); ctx.translate(d.x + shake, d.y + (d.wading ? 4 : 0)); ctx.scale(d.dir, 1);
     const bodyY = -15 + lie * 9 + (walk ? Math.abs(Math.sin(d.phase)) * -0.8 : Math.sin(g.time * 2.2) * 0.4);
     ctx.lineCap = 'round';
 
@@ -317,6 +426,8 @@ export class Renderer {
     const drop = lie * 9 + d.sniff * 7;
     const hx = 17, hy = bodyY - 8 + drop;
     ctx.strokeStyle = C.coat; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(10, bodyY - 2); ctx.lineTo(hx - 2, hy + 2); ctx.stroke();
+    ctx.strokeStyle = C.red; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(11.5, bodyY - 7 + drop * 0.45); ctx.lineTo(14.5, bodyY + 1.5 + drop * 0.45); ctx.stroke();   // the red cloth
+    ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(13.5, bodyY + 1 + drop * 0.45); ctx.lineTo(12, bodyY + 5.5 + drop * 0.45); ctx.stroke();
     ctx.fillStyle = C.coat; ctx.beginPath(); ctx.ellipse(hx, hy, 6.4, 5.6, 0, 0, TAU); ctx.fill();
     ctx.fillStyle = C.cream; ctx.beginPath(); ctx.ellipse(hx + 6, hy + 1.6, 4.6, 3.2, 0.1, 0, TAU); ctx.fill();   // greying muzzle
     ctx.fillStyle = C.nose; ctx.beginPath(); ctx.arc(hx + 10, hy + 0.6, 1.5, 0, TAU); ctx.fill();
@@ -365,7 +476,7 @@ export class Renderer {
     const lights: [number, number, number, number][] = [];   // x, y, radius, strength
     const l = g.lantern, flick = 1 + Math.sin(g.time * 13) * 0.02 + Math.sin(g.time * 31) * 0.015;
     if (l.flame > 0) lights.push([l.x - cx, l.y - 7 - cy, (55 + 120 * l.flame) * flick, 0.5 + 0.5 * l.flame]);
-    if (g.lampLit > 0) lights.push([L.LAMP_X - cx, L.baseGround(L.LAMP_X) - 106 - cy, 250 * g.lampLit, g.lampLit]);
+    if (g.lampLit > 0) lights.push([g.lv.lampX - cx, L.baseGround(g.lv, g.lv.lampX) - 106 - cy, 250 * g.lampLit, g.lampLit]);
 
     dc.setTransform(s, 0, 0, s, 0, 0);
     dc.globalCompositeOperation = 'source-over';
@@ -392,9 +503,9 @@ export class Renderer {
 
   private ui(g: Game, W: number) {
     if (g.mode !== 'play' && g.mode !== 'wake') return;
-    const ctx = this.ctx, d = g.dog, inp = g.input;
+    const ctx = this.ctx, d = g.dog, inp = this.input;
     const nearLantern = !d.carry && Math.abs(d.x - g.lantern.x) < 30;
-    const nearLamp = d.carry && Math.abs(d.x - L.LAMP_X) < 44;
+    const nearLamp = d.carry && Math.abs(d.x - g.lv.lampX) < 44;
     const pulse = 0.5 + 0.5 * Math.sin(g.time * 4);
     for (const b of inp.buttons()) {
       let a = 0.3;
@@ -437,12 +548,13 @@ export class Renderer {
     (ctx as any).letterSpacing = '0px';
   }
 
-  /** End of chapter: seven lamps, one lit. */
+  /** End of chapter: every lamp on the round, and how many are burning. */
   private card(g: Game, W: number) {
     const ctx = this.ctx, a = Math.min(1, g.modeT / 2);
     ctx.fillStyle = '#090c1a'; ctx.fillRect(0, 0, W, H);
-    for (let i = 0; i < 7; i++) {
-      const x = W / 2 + (i - 3) * 46, y = 180, lit = i === 0;
+    const n = L.TOTAL_LAMPS, sp = Math.min(26, (W - 60) / n);
+    for (let i = 0; i < n; i++) {
+      const x = W / 2 + (i - (n - 1) / 2) * sp, y = 180, lit = i <= g.chapter;
       if (lit) {
         const gr = ctx.createRadialGradient(x, y - 14, 0, x, y - 14, 46);
         gr.addColorStop(0, `rgba(${C.warm},${0.55 * a})`); gr.addColorStop(1, `rgba(${C.warm},0)`);

@@ -44,6 +44,8 @@ export class Sound {
     }
   }
 
+  hooves() { for (let i = 0; i < 9; i++) this.tone(90 + Math.random() * 40, 0.09, 0.09, 'sine', i * 0.085 + Math.random() * 0.03); }
+
   thump() { this.tone(70, 0.35, 0.25, 'sine'); }
 
   chime() {

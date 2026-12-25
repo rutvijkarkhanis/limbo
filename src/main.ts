@@ -6,8 +6,13 @@ import { Renderer } from './render';
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
 const input = new Input();
-const game = new Game(input, new Sound());
-const renderer = new Renderer(ctx);
+const KEY = 'waylight.chapter';
+const store = {
+  get: () => { try { return parseInt(localStorage.getItem(KEY) || '0', 10) || 0; } catch { return 0; } },
+  set: (c: number) => { try { localStorage.setItem(KEY, String(c)); } catch { /* private mode */ } },
+};
+const game = new Game(input, new Sound(), store);
+const renderer = new Renderer(ctx, input);
 
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);

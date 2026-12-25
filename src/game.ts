@@ -1,54 +1,75 @@
-import { Input } from './input';
-import { Sound } from './audio';
 import * as L from './level';
 
 export type Mode = 'title' | 'wake' | 'play' | 'fail' | 'ending' | 'card';
 export type WindPhase = 'calm' | 'warn' | 'gust';
 
-export interface Mound { x: number; grow: number }   // grow 0..1
-export interface Bough { x: number; dumped: boolean; dumpIn: number } // dumpIn: seconds until snow falls, <0 = idle
+export interface Mound { x: number; by: number; grow: number }       // grow 0..1
+export interface Bough { x: number; by: number; dumped: boolean; dumpIn: number } // dumpIn <0 = idle
+export interface Herd { x: number; tx: number; n: number; dir: number; phase: number }
+export interface Drift { a: number; b: number; tr: number }          // trampled flat from a up to tr
 export interface Puff { x: number; y: number; vx: number; vy: number; life: number; r: number }
 
+/** What the game needs from the outside world; lets it run headless for automated play-tests. */
+export interface InputLike { axis: number; jump: boolean; lantern: boolean; bark: boolean; any: boolean }
+export interface SoundLike { start(): void; wind(l: number): void; bark(): void; thump(): void; chime(): void; hooves(): void }
+export interface Store { get(): number; set(chapter: number): void }
+
+interface Snapshot { x: number; mounds: Mound[]; dumped: boolean[]; herds: number[]; drifts: number[] }
+
 const WALK = 95, JUMP_V = 232, GRAVITY = 760, STEP = 8;
-const CALM_T = 5.6, WARN_T = 1.5, GUST_T = 3.2;
+const HERD_RUN = 250, HERD_SPEED = 240, HERD_HEARS = 200, BOUGH_HEARS = 135;
 
 export class Game {
   mode: Mode = 'title';
-  time = 0;        // total seconds
-  modeT = 0;       // seconds in current mode
+  time = 0; modeT = 0;
+  chapter = 0;
+  lv: L.Level = L.CHAPTERS[0]();
 
-  dog = { x: L.START_X, y: 0, vy: 0, onGround: true, dir: 1, carry: false, phase: 0, moving: false, lying: 1, sniff: 0, shake: 0 };
-  lantern = { x: L.LANTERN_START_X, y: 0, flame: 1 };
-  lampLit = 0;     // 0..1 brightness of the trail lamp
+  dog = { x: 0, y: 0, vy: 0, onGround: true, dir: 1, carry: false, phase: 0, moving: false, lying: 1, sniff: 0, shake: 0, wading: false };
+  lantern = { x: 0, y: 0, flame: 1 };
+  lampLit = 0;
   sheltered = false;
 
   wind: { phase: WindPhase; t: number; started: boolean; level: number } = { phase: 'calm', t: 0, started: false, level: 0 };
-  boughs: Bough[] = [];
-  mounds: Mound[] = [];
-  puffs: Puff[] = [];
-  barkFx = -1;     // seconds since last bark, <0 = none
-  checkpoint = 0;
-  fade = 1;        // 0 clear .. 1 black
-  hintT = 0;       // time spent stuck near the ledge, drives a gentle button hint
+  boughs: Bough[] = []; mounds: Mound[] = []; herds: Herd[] = []; drifts: Drift[] = []; puffs: Puff[] = [];
+  private blockers: number[] = [];     // ledge faces deer will not cross
+  barkFx = -1;
+  fade = 1;
+  hintT = 0;
+  fails = 0;
+  private snap: Snapshot | null = null;
 
-  constructor(public input: Input, public sound: Sound) { this.reset(); }
+  constructor(public input: InputLike, public sound: SoundLike, private store: Store) {
+    this.loadChapter(Math.min(store.get(), L.CHAPTERS.length - 1));
+  }
 
-  reset() {
-    this.dog = { x: L.START_X, y: this.ground(L.START_X), vy: 0, onGround: true, dir: 1, carry: false, phase: 0, moving: false, lying: 1, sniff: 0, shake: 0 };
-    this.lantern = { x: L.LANTERN_START_X, y: this.ground(L.LANTERN_START_X), flame: 1 };
-    this.boughs = L.BOUGHS.map(x => ({ x, dumped: false, dumpIn: -1 }));
+  loadChapter(i: number) {
+    this.chapter = i;
+    const lv = this.lv = L.CHAPTERS[i]();
+    this.dog = { x: lv.startX, y: 0, vy: 0, onGround: true, dir: 1, carry: !lv.prologue, phase: 0, moving: false, lying: lv.prologue ? 1 : 0, sniff: 0, shake: 0, wading: false };
+    this.boughs = lv.boughs.map(b => ({ ...b, dumped: false, dumpIn: -1 }));
+    this.herds = lv.herds.map(h => ({ x: h.x, tx: h.x, n: h.n, dir: -1, phase: 0 }));
+    this.drifts = lv.drifts.map(d => ({ ...d, tr: d.a }));
     this.mounds = []; this.puffs = [];
+    this.blockers = [];
+    for (let k = 1; k < lv.ground.length; k++) {
+      const [x0, y0] = lv.ground[k - 1], [x1, y1] = lv.ground[k];
+      if (x1 - x0 <= 2 && Math.abs(y1 - y0) > 20 && !lv.water.some(w => x1 > w.a - 4 && x1 < w.b + 4)) this.blockers.push(x1);
+    }
+    this.dog.y = this.ground(lv.startX);
+    this.lantern = { x: lv.lanternX, y: this.ground(lv.lanternX), flame: 1 };
     this.wind = { phase: 'calm', t: 0, started: false, level: 0 };
-    this.lampLit = 0; this.checkpoint = 0; this.barkFx = -1; this.hintT = 0;
+    this.lampLit = 0; this.barkFx = -1; this.hintT = 0;
+    this.snap = lv.prologue ? null : this.takeSnap(lv.startX);
   }
 
   /** Snow surface height at x, including fallen mounds. */
   ground(x: number): number {
-    let y = L.baseGround(x);
+    let y = L.baseGround(this.lv, x);
     for (const m of this.mounds) {
       const d = Math.abs(x - m.x);
       if (d < L.MOUND_HALF_W) {
-        const top = L.baseGround(m.x) - L.MOUND_H * m.grow * 0.5 * (1 + Math.cos(Math.PI * d / L.MOUND_HALF_W));
+        const top = m.by - L.MOUND_H * m.grow * 0.5 * (1 + Math.cos(Math.PI * d / L.MOUND_HALF_W));
         if (top < y) y = top;
       }
     }
@@ -57,12 +78,24 @@ export class Game {
 
   /** Is this spot in the lee of something? */
   isSheltered(x: number): boolean {
-    for (const w of L.WINDBREAKS) if (x > w.x - w.h * 1.9 && x < w.x + 6) return true;
+    for (const w of this.lv.windbreaks) if (x > w.x - w.h * 1.9 && x < w.x + 6) return true;
     for (const m of this.mounds) if (m.grow > 0.8 && x > m.x - 74 && x < m.x - 8) return true;
+    for (const h of this.herds) if (h.tx === h.x && x > h.x - 78 && x < h.x - 8) return true;
     return false;
   }
 
+  inDrift(x: number): boolean { return this.drifts.some(d => x > Math.max(d.a, d.tr) && x < d.b); }
+
+  windZone(): L.WindZone {
+    let z = this.lv.winds[0];
+    for (const w of this.lv.winds) if (w.x <= this.dog.x) z = w;
+    return z;
+  }
+
   private setMode(m: Mode) { this.mode = m; this.modeT = 0; }
+  private takeSnap(x: number): Snapshot {
+    return { x, mounds: this.mounds.map(m => ({ ...m, grow: 1 })), dumped: this.boughs.map(b => b.dumped || b.dumpIn >= 0), herds: this.herds.map(h => h.tx), drifts: this.drifts.map(d => d.tr) };
+  }
 
   update(dt: number) {
     const inp = this.input;
@@ -72,7 +105,7 @@ export class Game {
     switch (this.mode) {
       case 'title':
         this.fade = Math.max(0, this.fade - dt * 0.6);
-        if (inp.any && this.modeT > 0.6) this.setMode('wake');
+        if (inp.any && this.modeT > 0.6) this.setMode(this.lv.prologue ? 'wake' : 'play');
         break;
       case 'wake':
         if (this.modeT > 0.8 && (inp.any || inp.axis !== 0)) this.setMode('play');
@@ -84,51 +117,57 @@ export class Game {
       case 'fail':
         this.dog.lying = Math.min(1, this.dog.lying + dt * 1.5);
         this.dog.moving = false;
-        this.fade = Math.min(1, this.modeT / 1.6);
-        if (this.modeT > 2.2) this.restart();
+        this.fade = Math.min(1, this.modeT / 1.3);
+        if (this.modeT > 1.8) this.restart();
         break;
       case 'ending':
         this.updateEnding(dt);
         break;
       case 'card':
-        if (this.modeT > 9 || (this.modeT > 3 && inp.any)) { this.reset(); this.fade = 1; this.setMode('title'); }
+        if (this.modeT > 7 || (this.modeT > 2.5 && inp.any)) {
+          const next = this.chapter + 1;
+          if (next < L.CHAPTERS.length) { this.loadChapter(next); this.fade = 1; this.setMode('play'); }
+          else { this.loadChapter(this.chapter); this.fade = 1; this.setMode('title'); }
+        }
         break;
     }
     if (this.mode === 'play') this.fade = Math.max(0, this.fade - dt * 0.8);
 
     this.updateWind(dt);
+    this.updateHerds(dt);
     this.updateSnowfalls(dt);
     if (this.barkFx >= 0) { this.barkFx += dt; if (this.barkFx > 0.7) this.barkFx = -1; }
     this.dog.shake = Math.max(0, this.dog.shake - dt);
   }
 
   private updatePlay(dt: number) {
-    const d = this.dog, lan = this.lantern, inp = this.input;
+    const d = this.dog, lan = this.lantern, inp = this.input, lv = this.lv;
 
     // --- movement
     let speed = WALK;
-    if (this.wind.phase === 'gust' && !this.isSheltered(d.x) && inp.axis > 0) speed *= 0.6; // leaning into the wind
+    d.wading = d.onGround && this.inDrift(d.x);
+    if (d.wading) speed *= 0.32;                                                             // deep snow
+    else if (this.wind.phase === 'gust' && !this.isSheltered(d.x) && inp.axis > 0) speed *= 0.6; // leaning into the wind
     const move = inp.axis * speed * dt;
     d.moving = Math.abs(inp.axis) > 0.1;
-    if (d.moving) { d.dir = inp.axis > 0 ? 1 : -1; d.phase += Math.abs(move) * 0.11; }
+    if (d.moving) { d.dir = inp.axis > 0 ? 1 : -1; d.phase += Math.abs(inp.axis) * WALK * dt * 0.11; }
     if (move !== 0) {
-      const nx = Math.max(L.LEVEL_MIN_X, Math.min(L.LEVEL_MAX_X, d.x + move));
-      const ahead = this.ground(nx + d.dir * 5);
-      if (ahead >= d.y - STEP) d.x = nx;         // otherwise a wall of snow or rock blocks the way
+      const nx = Math.max(lv.minX, Math.min(lv.maxX, d.x + move));
+      if (this.ground(nx + d.dir * 5) >= d.y - STEP) d.x = nx;   // otherwise a face of snow or rock blocks the way
     }
     const g = this.ground(d.x);
     if (d.onGround) {
       if (g - d.y > STEP) { d.onGround = false; d.vy = 0; } else d.y = g;
-      if (inp.jump && d.onGround) { d.vy = -JUMP_V; d.onGround = false; }
+      if (inp.jump && d.onGround && !d.wading) { d.vy = -JUMP_V; d.onGround = false; }
     }
     if (!d.onGround) {
       d.vy += GRAVITY * dt; d.y += d.vy * dt;
       if (d.y >= g && d.vy >= 0) { d.y = g; d.vy = 0; d.onGround = true; }
     }
-    if (d.onGround && L.WATER.some(([a, b]) => d.x > a && d.x < b)) return this.fail();
+    if (d.onGround && lv.water.some(w => d.x > w.a && d.x < w.b && d.y > w.y - 6)) return this.fail();
 
     // --- lantern
-    const nearLamp = Math.abs(d.x - L.LAMP_X) < 44;
+    const nearLamp = Math.abs(d.x - lv.lampX) < 44;
     if (d.carry) {
       lan.x = d.x + d.dir * 19; lan.y = d.y - 13;
       if (inp.lantern && d.onGround) {
@@ -148,18 +187,46 @@ export class Game {
     if (lan.flame <= 0) { lan.flame = 0; return this.fail(); }
 
     // --- progress
-    if (d.carry) for (const c of L.CHECKPOINTS) if (d.x > c && c > this.checkpoint && d.onGround) this.checkpoint = c;
-    if (!this.wind.started && d.x > L.FIRST_GUST_X) { this.wind.started = true; this.wind.phase = 'warn'; this.wind.t = 0; }
+    if (d.carry && d.onGround) {
+      for (const c of lv.checkpoints) if (d.x > c && c > (this.snap ? this.snap.x : -1e9)) this.snap = this.takeSnap(c);
+    }
+    if (!this.wind.started && d.x > lv.windStartX) { this.wind.started = true; this.wind.phase = 'warn'; this.wind.t = 0; }
 
-    // A soft nudge if the player lingers under the first laden pine without trying anything.
-    const stuck = d.x > 1640 && d.x < 1802 && !this.boughs[0].dumped;
-    this.hintT = stuck ? this.hintT + dt : 0;
+    // A soft nudge if the player lingers under an untouched laden pine.
+    const stuck = this.boughs.some(b => !b.dumped && Math.abs(d.x - b.x) < 110) && Math.abs(inp.axis) < 0.1;
+    this.hintT = stuck ? this.hintT + dt : Math.max(0, this.hintT - dt * 3);
   }
 
   private bark() {
+    const d = this.dog;
     this.barkFx = 0; this.sound.bark();
-    for (const b of this.boughs) {
-      if (!b.dumped && b.dumpIn < 0 && Math.abs(b.x - this.dog.x) < 135) b.dumpIn = 0.45;
+    for (const b of this.boughs) if (!b.dumped && b.dumpIn < 0 && Math.abs(b.x - d.x) < BOUGH_HEARS) b.dumpIn = 0.45;
+    for (const h of this.herds) {
+      if (h.tx !== h.x || Math.abs(h.x - d.x) > HERD_HEARS) continue;   // already running, or out of earshot
+      const dir = d.x <= h.x ? 1 : -1;                     // they run from the sound
+      h.tx = this.herdStop(h.x, h.x + dir * HERD_RUN);
+      if (h.tx !== h.x) { h.dir = dir; this.sound.hooves(); }
+    }
+  }
+
+  /** Deer will not cross a fence, a ledge, or open water. */
+  private herdStop(from: number, to: number): number {
+    const stops = [...this.lv.fences, ...this.blockers];
+    for (const w of this.lv.water) if (this.ground((w.a + w.b) / 2) > w.y - 8) stops.push(w.a, w.b);
+    for (const s of stops) {
+      if (to > from && s > from && s - 40 < to) to = Math.max(from, s - 40);
+      if (to < from && s < from && s + 40 > to) to = Math.min(from, s + 40);
+    }
+    return to;
+  }
+
+  private updateHerds(dt: number) {
+    for (const h of this.herds) {
+      if (h.tx === h.x) { h.dir = -1; continue; }           // at rest they stand with their backs to the wind
+      const step = HERD_SPEED * dt, dx = h.tx - h.x;
+      h.x = Math.abs(dx) <= step ? h.tx : h.x + Math.sign(dx) * step;
+      h.phase += dt * 16;
+      for (const dr of this.drifts) if (h.x + 40 > dr.tr && h.x - 40 < dr.tr + 30 && h.x > dr.a - 40) dr.tr = Math.min(dr.b, Math.max(dr.tr, h.x + 40));
     }
   }
 
@@ -168,10 +235,9 @@ export class Game {
       if (b.dumpIn >= 0) {
         b.dumpIn -= dt;
         if (b.dumpIn < 0) {
-          b.dumped = true; this.mounds.push({ x: b.x, grow: 0 }); this.sound.thump();
-          const gy = L.baseGround(b.x);
+          b.dumped = true; this.mounds.push({ x: b.x, by: b.by, grow: 0 }); this.sound.thump();
           for (let i = 0; i < 46; i++) {
-            this.puffs.push({ x: b.x + (Math.random() - 0.5) * 70, y: gy - 95 + Math.random() * 40, vx: (Math.random() - 0.5) * 50, vy: 60 + Math.random() * 120, life: 0.5 + Math.random() * 0.6, r: 2 + Math.random() * 5 });
+            this.puffs.push({ x: b.x + (Math.random() - 0.5) * 70, y: b.by - 95 + Math.random() * 40, vx: (Math.random() - 0.5) * 50, vy: 60 + Math.random() * 120, life: 0.5 + Math.random() * 0.6, r: 2 + Math.random() * 5 });
           }
           if (Math.abs(this.dog.x - b.x) < 34) this.dog.shake = 0.8;
           // Snow landing on an unguarded lantern smothers it.
@@ -182,17 +248,16 @@ export class Game {
     for (const m of this.mounds) m.grow = Math.min(1, m.grow + dt * 2.2);
     for (const p of this.puffs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
     this.puffs = this.puffs.filter(p => p.life > 0);
-    // Keep the dog on top of a mound that rises beneath it.
-    if (this.dog.onGround) this.dog.y = Math.min(this.dog.y, this.ground(this.dog.x));
+    if (this.dog.onGround) this.dog.y = Math.min(this.dog.y, this.ground(this.dog.x));   // ride a mound that rises underfoot
   }
 
   private updateWind(dt: number) {
-    const w = this.wind;
+    const w = this.wind, z = this.windZone();
     if (w.started && this.mode === 'play') {
       w.t += dt;
-      if (w.phase === 'calm' && w.t > CALM_T) { w.phase = 'warn'; w.t = 0; }
-      else if (w.phase === 'warn' && w.t > WARN_T) { w.phase = 'gust'; w.t = 0; }
-      else if (w.phase === 'gust' && w.t > GUST_T) { w.phase = 'calm'; w.t = 0; }
+      if (w.phase === 'calm' && w.t > z.calm) { w.phase = 'warn'; w.t = 0; }
+      else if (w.phase === 'warn' && w.t > z.warn) { w.phase = 'gust'; w.t = 0; }
+      else if (w.phase === 'gust' && w.t > z.gust) { w.phase = 'calm'; w.t = 0; }
     }
     if (this.mode === 'ending' || this.mode === 'card') w.phase = 'calm';
     const target = w.phase === 'gust' ? 1 : w.phase === 'warn' ? 0.35 : 0;
@@ -200,40 +265,45 @@ export class Game {
     this.sound.wind(w.level);
   }
 
-  private fail() { if (this.mode === 'play') this.setMode('fail'); }
+  private fail() { if (this.mode === 'play') { this.fails++; this.setMode('fail'); } }
 
   private restart() {
-    const cp = this.checkpoint;
-    if (cp === 0) { this.reset(); this.dog.carry = false; }
+    const s = this.snap;
+    if (!s) this.loadChapter(this.chapter);
     else {
       const d = this.dog;
-      d.x = cp; d.y = this.ground(cp); d.vy = 0; d.onGround = true; d.dir = 1; d.carry = true;
+      this.mounds = s.mounds.map(m => ({ ...m }));
+      this.boughs.forEach((b, i) => { b.dumped = s.dumped[i]; b.dumpIn = -1; });
+      this.herds.forEach((h, i) => { h.x = h.tx = s.herds[i]; });
+      this.drifts.forEach((dr, i) => { dr.tr = s.drifts[i]; });
+      d.x = s.x; d.y = this.ground(s.x); d.vy = 0; d.onGround = true; d.dir = 1; d.carry = true;
       this.lantern.flame = 1;
-      this.mounds = this.mounds.filter(m => m.x < cp);
-      for (const b of this.boughs) if (b.x > cp) { b.dumped = false; b.dumpIn = -1; }
       this.wind.phase = 'calm'; this.wind.t = 0;
     }
     this.puffs = [];
     this.setMode('play');
   }
 
-  // The lamp is lit: flame rises (0-2s), shadow-memory (2-9s), the mitten (9-14s), fade.
+  // The lamp is lit: flame rises (0-2s), shadow-memory (2-9s), the found thing (9-14s), fade.
   private updateEnding(dt: number) {
-    const t = this.modeT, d = this.dog;
+    const t = this.modeT, d = this.dog, lv = this.lv;
     if (t - dt <= 0.4 && t > 0.4) this.sound.chime();
     this.lampLit = Math.min(1, Math.max(0, (t - 0.3) / 1.6));
     this.lantern.flame = Math.min(1, this.lantern.flame + dt * 0.3);
     d.moving = false;
     if (t > 9.2) {
-      // The dog walks to the post and noses the mitten.
-      const tx = L.LAMP_X - 24;
+      const tx = lv.lampX + lv.sniffDx;
       if (Math.abs(d.x - tx) > 2) { d.dir = tx > d.x ? 1 : -1; d.x += d.dir * 40 * dt; d.phase += 40 * dt * 0.11; d.moving = true; }
-      else { d.dir = 1; d.sniff = Math.min(1, d.sniff + dt * 1.2); }
+      else { d.dir = lv.sniffDx < -40 ? -1 : 1; d.sniff = Math.min(1, d.sniff + dt * 1.2); }
       d.y = this.ground(d.x);
     }
     this.lantern.x = d.x + d.dir * 19; this.lantern.y = d.y - 13 + d.sniff * 4;
     if (t > 14.5) this.fade = Math.min(1, (t - 14.5) / 2);
-    if (t > 17) { this.dog.sniff = 0; this.setMode('card'); }
+    if (t > 17) {
+      d.sniff = 0;
+      this.store.set(Math.min(this.chapter + 1, L.CHAPTERS.length - 1));
+      this.setMode('card');
+    }
   }
 
   /** 0..1 visibility of the shadow-memory. */
