@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "sync": "npm run build && cap sync",
-    "solve": "tsx tools/solve.ts"
+    "solve": "tsx tools/solve.ts",
+    "build:single": "npm run build && node tools/single-file.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

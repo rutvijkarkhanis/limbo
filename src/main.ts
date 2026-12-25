@@ -14,10 +14,16 @@ const store = {
 const game = new Game(input, new Sound(), store);
 const renderer = new Renderer(ctx, input);
 
+const MIN_W = 560;
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(window.innerWidth * dpr);
-  canvas.height = Math.round(window.innerHeight * dpr);
+  // Fill the screen when it is wide enough; otherwise (a phone held upright, a narrow pane)
+  // keep at least MIN_W units in view and centre the picture.
+  const w = window.innerWidth, h = Math.min(window.innerHeight, w * 360 / MIN_W);
+  canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+  canvas.style.marginTop = `${(window.innerHeight - h) / 2}px`;
+  canvas.width = Math.max(1, Math.round(w * dpr));
+  canvas.height = Math.max(1, Math.round(h * dpr));
   renderer.resize(canvas.width, canvas.height);
   input.viewW = renderer.W; input.viewH = 360;
 }
@@ -25,8 +31,8 @@ window.addEventListener('resize', resize);
 resize();
 
 input.attach(canvas, (cx, cy) => {
-  const k = 360 / window.innerHeight;
-  return [cx * k, cy * k];
+  const r = canvas.getBoundingClientRect(), k = 360 / r.height;
+  return [(cx - r.left) * k, (cy - r.top) * k];
 });
 
 let last = performance.now();

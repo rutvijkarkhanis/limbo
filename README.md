@@ -28,6 +28,15 @@ Keyboard: arrows or A/D, Space, E, F. Progress is saved after each lamp.
 plays every chapter headlessly with a scripted solution, to prove each one can
 be finished after a level change.
 
+## Put it online
+
+`.github/workflows/pages.yml` tests, builds and publishes the game to GitHub
+Pages on every push to `main`. Turn it on once under Settings > Pages >
+Source: **GitHub Actions**. On a private repository, Pages needs a paid GitHub plan.
+
+`npm run build:single` packs the game into one file, `dist-single/index.html`,
+that can be hosted anywhere.
+
 ## Build for devices
 
 Needs Android Studio and/or Xcode on your own machine.

@@ -682,6 +682,12 @@ export class Renderer {
         for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(b.x - 8, b.y, 5 + i * 5, -0.8, 0.8); ctx.stroke(); }
       }
     }
+    if (inp.showKeys) {
+      ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '600 9px system-ui, sans-serif'; ctx.textAlign = 'center';
+      const key = { jump: 'Space', lantern: 'E', bark: 'F' };
+      for (const b of inp.buttons()) ctx.fillText(key[b.id], b.x, b.y + b.r - 5);
+      ctx.fillText('\u2190  \u2192', 44, H - 24);
+    }
     if (inp.stick) {
       const st = inp.stick, dx = Math.max(-34, Math.min(34, st.x - st.ox));
       ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.5;

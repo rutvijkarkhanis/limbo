@@ -6,6 +6,8 @@ export class Input {
   jump = false; lantern = false; bark = false; any = false; // edge-triggered, cleared each frame
   stick: { id: number; ox: number; oy: number; x: number; y: number } | null = null;
   held = new Set<string>();
+  /** Show key names on the buttons: true with a mouse or keyboard, false once the screen is touched. */
+  showKeys = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
   private keys = new Set<string>();
   private toVirtual: (cx: number, cy: number) => [number, number] = (x, y) => [x, y];
   viewW = 640; viewH = 360;
@@ -25,6 +27,7 @@ export class Input {
     el.addEventListener('pointerdown', e => {
       e.preventDefault();
       this.any = true;
+      if (e.pointerType === 'touch') this.showKeys = false;
       const [x, y] = this.toVirtual(e.clientX, e.clientY);
       for (const b of this.buttons()) {
         if (Math.hypot(x - b.x, y - b.y) < b.r + 10) {
@@ -49,12 +52,14 @@ export class Input {
 
     window.addEventListener('keydown', e => {
       if (e.repeat) return;
-      this.keys.add(e.code); this.any = true;
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      this.keys.add(e.code); this.any = true; this.showKeys = true;
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') this.jump = true;
       if (e.code === 'KeyE' || e.code === 'KeyL') this.lantern = true;
       if (e.code === 'KeyF' || e.code === 'KeyB') this.bark = true;
     });
     window.addEventListener('keyup', e => this.keys.delete(e.code));
+    window.addEventListener('blur', () => { this.keys.clear(); this.held.clear(); this.stick = null; touchBtn.clear(); });
   }
 
   /** Call once per frame before the game update. */
